@@ -1,0 +1,6 @@
+{
+  "name": "A-Dailer",
+  "description": "A modern Android phone dialer with T9 smart search, call log, contacts, speed dial, and active in-call controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
