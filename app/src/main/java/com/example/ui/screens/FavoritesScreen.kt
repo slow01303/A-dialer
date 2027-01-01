@@ -60,12 +60,14 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarOutline
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -166,6 +168,7 @@ fun FavoritesScreen(
   onOpenSmartScanner: () -> Unit = {},
   onOpenCallRecordings: () -> Unit = {},
   recentCallsPreview: List<CallLogEntry> = emptyList(),
+  allRecentCalls: List<CallLogEntry> = recentCallsPreview,
   missedCallsCount: Int = 0,
   homeShowSearchBar: Boolean = true,
   homeShowQuickTools: Boolean = true,
@@ -215,9 +218,15 @@ fun FavoritesScreen(
       }
     },
   ) { innerPadding ->
-    Column(
+    BoxWithConstraints(
       modifier = Modifier.fillMaxSize().padding(innerPadding),
     ) {
+      val isShortScreen = maxHeight < 520.dp
+      Column(
+        modifier =
+          if (isShortScreen) Modifier.fillMaxSize().verticalScroll(rememberScrollState())
+          else Modifier.fillMaxSize(),
+      ) {
       // Top App Header: Single-line A-Dailer title + responsive action controls
       BoxWithConstraints(
         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)
@@ -552,311 +561,288 @@ fun FavoritesScreen(
         }
       }
 
-      // Dedicated Favorites Section Heading (single line, clean alignment)
+      // Main 2-Column Split: Column 1 = Favorites Only, Column 2 = All Recent Calls
       Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 8.dp, bottom = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
+        modifier =
+          (if (isShortScreen) Modifier.height(260.dp) else Modifier.weight(1f))
+            .fillMaxWidth()
+            .padding(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
       ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-          Text(
-            text = "Favorites",
-            style = MaterialTheme.typography.titleMedium,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.testTag("favorites_section_heading"),
-          )
-          if (favorites.isNotEmpty()) {
-            Surface(
-              shape = RoundedCornerShape(8.dp),
-              color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
-            ) {
-              Text(
-                text = "${favorites.size}",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
-              )
-            }
-          }
-        }
-
-        if (favorites.isNotEmpty()) {
-          Surface(
-            onClick = { onToggleLayout(!isGridLayout) },
-            shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)),
-          ) {
-            Row(
-              modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-              verticalAlignment = Alignment.CenterVertically,
-              horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-              Icon(
-                imageVector =
-                  if (isGridLayout) Icons.AutoMirrored.Rounded.ViewList else Icons.Rounded.GridView,
-                contentDescription = if (isGridLayout) "List view" else "Grid view",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(15.dp),
-              )
-              Text(
-                text = if (isGridLayout) "List" else "Grid",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                softWrap = false,
-              )
-            }
-          }
-        }
-      }
-
-      if (favorites.isEmpty()) {
-        BoxWithConstraints(
-          modifier = Modifier.weight(1f).fillMaxWidth(),
-        ) {
-          val isCompactHeight = maxHeight < 280.dp
-          val isUltraCompact = maxHeight < 200.dp
-          Box(
-            modifier =
-              Modifier.fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(
-                  horizontal = 24.dp,
-                  vertical = if (isUltraCompact) 2.dp else if (isCompactHeight) 6.dp else 12.dp,
-                ),
-            contentAlignment = if (isUltraCompact) Alignment.TopCenter else Alignment.Center,
-          ) {
-            Card(
-              shape = RoundedCornerShape(22.dp),
-              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-              elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-              modifier = Modifier.fillMaxWidth(),
-            ) {
-              Column(
-                modifier =
-                  Modifier.fillMaxWidth()
-                    .padding(
-                      if (isUltraCompact) 12.dp else if (isCompactHeight) 14.dp else 24.dp
-                    ),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement =
-                  Arrangement.spacedBy(
-                    if (isUltraCompact) 6.dp else if (isCompactHeight) 8.dp else 12.dp
-                  ),
-              ) {
-                if (isUltraCompact) {
-                  Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                  ) {
-                    Surface(
-                      modifier = Modifier.size(32.dp),
-                      shape = CircleShape,
-                      color = MaterialTheme.colorScheme.primaryContainer,
-                      contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ) {
-                      Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                          imageVector = Icons.Rounded.StarOutline,
-                          contentDescription = null,
-                          modifier = Modifier.size(18.dp),
-                        )
-                      }
-                    }
-                    Text(
-                      text = "Your Favorite Contacts",
-                      style = MaterialTheme.typography.titleMedium,
-                      maxLines = 1,
-                      overflow = TextOverflow.Ellipsis,
-                    )
-                  }
-                } else {
-                  Surface(
-                    modifier = Modifier.size(if (isCompactHeight) 36.dp else 56.dp),
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                  ) {
-                    Box(contentAlignment = Alignment.Center) {
-                      Icon(
-                        imageVector = Icons.Rounded.StarOutline,
-                        contentDescription = null,
-                        modifier = Modifier.size(if (isCompactHeight) 20.dp else 28.dp),
-                      )
-                    }
-                  }
-                  Text(
-                    text = "Your Favorite Contacts",
-                    style =
-                      if (isCompactHeight) MaterialTheme.typography.titleMedium
-                      else MaterialTheme.typography.titleLarge,
-                    textAlign = TextAlign.Center,
-                  )
-                }
-                Text(
-                  text =
-                    "Pin the people you call and message most often for instant one-tap calling.",
-                  style =
-                    if (isCompactHeight) MaterialTheme.typography.bodySmall
-                    else MaterialTheme.typography.bodyMedium,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                  textAlign = TextAlign.Center,
-                  maxLines = if (isUltraCompact) 1 else if (isCompactHeight) 2 else 4,
-                  overflow = TextOverflow.Ellipsis,
-                )
-                Button(
-                  onClick = { showAddSheet = true },
-                  shape = RoundedCornerShape(14.dp),
-                  modifier = Modifier.testTag("empty_add_favorites_button"),
-                ) {
-                  Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                  Spacer(Modifier.width(8.dp))
-                  Text("Add Favorites")
-                }
-              }
-            }
-          }
-        }
-      } else if (isGridLayout) {
-        LazyVerticalGrid(
-          columns = GridCells.Adaptive(minSize = 156.dp),
-          modifier = Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp),
-          horizontalArrangement = Arrangement.spacedBy(10.dp),
-          contentPadding = PaddingValues(top = 6.dp, bottom = 104.dp),
-        ) {
-          gridItemsIndexed(
-            items = favorites,
-            key = { _, item -> item.normalizedNumber },
-            contentType = { _, _ -> "favorite_grid_card" },
-          ) { _, fav ->
-            FavoriteGridCard(
-              favorite = fav,
-              latestCall = latestCallsByNormalized[fav.normalizedNumber],
-              onCall = { onCallFavorite(fav.phoneNumber, fav.displayName) },
-              onSms = { onSendSms(fav.phoneNumber) },
-              onMore = { actionTarget = fav },
-              modifier = Modifier.animateItem(),
-            )
-          }
-        }
-      } else {
-        LazyColumn(
-          modifier = Modifier.weight(1f).fillMaxWidth(),
-          verticalArrangement = Arrangement.spacedBy(8.dp),
-          contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 104.dp),
-        ) {
-          itemsIndexed(
-            items = favorites,
-            key = { _, item -> item.normalizedNumber },
-            contentType = { _, _ -> "favorite_list_row" },
-          ) { _, fav ->
-            FavoriteListRow(
-              favorite = fav,
-              latestCall = latestCallsByNormalized[fav.normalizedNumber],
-              onCall = { onCallFavorite(fav.phoneNumber, fav.displayName) },
-              onSms = { onSendSms(fav.phoneNumber) },
-              onMore = { actionTarget = fav },
-              modifier = Modifier.animateItem(),
-            )
-          }
-        }
-      }
-
-      // Recent Calls Preview Strip on Home (customizable)
-      if (homeShowRecentCalls && recentCallsPreview.isNotEmpty()) {
+        // Column 1: Favorites ONLY
         Surface(
           shape = RoundedCornerShape(18.dp),
           color = MaterialTheme.colorScheme.surface,
           tonalElevation = 1.dp,
+          border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
           modifier =
-            Modifier.fillMaxWidth()
-              .padding(start = 16.dp, end = 16.dp, bottom = 12.dp)
-              .testTag("home_recent_calls_section"),
+            Modifier.weight(1f)
+              .fillMaxSize()
+              .testTag("home_favorites_column"),
         ) {
-          Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+          Column(modifier = Modifier.fillMaxSize()) {
+            // Favorites column header
             Row(
-              modifier = Modifier.fillMaxWidth(),
+              modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
               verticalAlignment = Alignment.CenterVertically,
               horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-              Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                  text = "Recent Calls",
-                  style = MaterialTheme.typography.labelLarge,
-                  fontWeight = FontWeight.SemiBold,
+              Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                modifier = Modifier.weight(1f),
+              ) {
+                Icon(
+                  imageVector = Icons.Rounded.Star,
+                  contentDescription = null,
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(16.dp),
                 )
-                if (homeShowMissedBadge && missedCallsCount > 0) {
+                Text(
+                  text = "Favorites",
+                  style = MaterialTheme.typography.titleSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                  softWrap = false,
+                  overflow = TextOverflow.Ellipsis,
+                  modifier = Modifier.testTag("favorites_section_heading"),
+                )
+                if (favorites.isNotEmpty()) {
                   Surface(
                     shape = RoundedCornerShape(6.dp),
-                    color = MaterialTheme.colorScheme.errorContainer,
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
                   ) {
                     Text(
-                      text = "$missedCallsCount",
+                      text = "${favorites.size}",
                       style = MaterialTheme.typography.labelSmall,
-                      color = MaterialTheme.colorScheme.onErrorContainer,
-                      modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp),
+                      fontWeight = FontWeight.Bold,
+                      color = MaterialTheme.colorScheme.onPrimaryContainer,
+                      modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
                     )
                   }
                 }
               }
-              TextButton(onClick = onOpenRecents) {
-                Text("View All")
-              }
-            }
-            recentCallsPreview.take(3).forEach { entry ->
-              val isMissed = entry.type == CallType.MISSED || entry.type == CallType.REJECTED
-              Row(
-                modifier =
-                  Modifier.fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
-                    .clickable { onCallFavorite(entry.number, entry.cachedName) }
-                    .padding(vertical = 6.dp, horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              IconButton(
+                onClick = { showAddSheet = true },
+                modifier = Modifier.testTag("column_add_favorites_button"),
               ) {
                 Icon(
-                  imageVector =
-                    when (entry.type) {
-                      CallType.OUTGOING -> Icons.AutoMirrored.Rounded.CallMade
-                      CallType.MISSED, CallType.REJECTED -> Icons.AutoMirrored.Rounded.CallMissed
-                      else -> Icons.AutoMirrored.Rounded.CallReceived
-                    },
-                  contentDescription = entry.type.name,
-                  tint =
-                    if (isMissed) LocalADailerColors.current.missedCoral
-                    else LocalADailerColors.current.callGreen,
-                  modifier = Modifier.size(16.dp),
+                  imageVector = Icons.Rounded.Add,
+                  contentDescription = "Add favorite",
+                  tint = MaterialTheme.colorScheme.primary,
+                  modifier = Modifier.size(18.dp),
                 )
-                Text(
-                  text = entry.cachedName ?: entry.formattedNumber,
-                  style = MaterialTheme.typography.bodyMedium,
-                  color =
-                    if (isMissed) LocalADailerColors.current.missedCoral
-                    else MaterialTheme.colorScheme.onSurface,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis,
-                  modifier = Modifier.weight(1f),
-                )
-                Text(
-                  text = PhoneNumberUtilsEx.formatRelativeTimestamp(entry.timestampMillis),
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+              }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+
+            if (favorites.isEmpty()) {
+              BoxWithConstraints(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+              ) {
+                val compactEmpty = isShortScreen || maxHeight < 130.dp
+                Box(
+                  modifier =
+                    Modifier.fillMaxSize()
+                      .padding(horizontal = 8.dp, vertical = if (compactEmpty) 4.dp else 10.dp),
+                  contentAlignment = if (compactEmpty) Alignment.TopCenter else Alignment.Center,
+                ) {
+                  Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(if (compactEmpty) 2.dp else 6.dp),
+                  ) {
+                    if (!compactEmpty) {
+                      Surface(
+                        modifier = Modifier.size(36.dp),
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                      ) {
+                        Box(contentAlignment = Alignment.Center) {
+                          Icon(
+                            imageVector = Icons.Rounded.StarOutline,
+                            contentDescription = null,
+                            modifier = Modifier.size(20.dp),
+                          )
+                        }
+                      }
+                    }
+                    Text(
+                      text = "Your Favorite Contacts",
+                      style =
+                        if (compactEmpty) MaterialTheme.typography.labelMedium
+                        else MaterialTheme.typography.labelLarge,
+                      fontWeight = FontWeight.SemiBold,
+                      textAlign = TextAlign.Center,
+                      maxLines = 2,
+                    )
+                    if (!compactEmpty) {
+                      Button(
+                        onClick = { showAddSheet = true },
+                        shape = RoundedCornerShape(12.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        modifier = Modifier.testTag("empty_add_favorites_button"),
+                      ) {
+                        Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Add", style = MaterialTheme.typography.labelMedium)
+                      }
+                    }
+                  }
+                }
+              }
+            } else if (isGridLayout) {
+              LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 84.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+              ) {
+                gridItemsIndexed(
+                  items = favorites,
+                  key = { _, item -> item.normalizedNumber },
+                  contentType = { _, _ -> "home_fav_grid_tile" },
+                ) { _, fav ->
+                  HomeFavoriteMiniTile(
+                    favorite = fav,
+                    onCall = { onCallFavorite(fav.phoneNumber, fav.displayName) },
+                    onMore = { actionTarget = fav },
+                  )
+                }
+              }
+            } else {
+              LazyColumn(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 84.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+              ) {
+                itemsIndexed(
+                  items = favorites,
+                  key = { _, item -> item.normalizedNumber },
+                  contentType = { _, _ -> "home_fav_col_row" },
+                ) { _, fav ->
+                  HomeFavoriteColumnRow(
+                    favorite = fav,
+                    onCall = { onCallFavorite(fav.phoneNumber, fav.displayName) },
+                    onMore = { actionTarget = fav },
+                    modifier = Modifier.animateItem(),
+                  )
+                }
               }
             }
           }
         }
+
+        // Column 2: ALL Recent Calls
+        if (homeShowRecentCalls) {
+          Surface(
+            shape = RoundedCornerShape(18.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 1.dp,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.25f)),
+            modifier =
+              Modifier.weight(1f)
+                .fillMaxSize()
+                .testTag("home_recent_calls_section"),
+          ) {
+            Column(modifier = Modifier.fillMaxSize()) {
+              // Recent calls column header
+              Row(
+                modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+              ) {
+                Row(
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(5.dp),
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Icon(
+                    imageVector = Icons.Rounded.History,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp),
+                  )
+                  Text(
+                    text = "Recents",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Ellipsis,
+                  )
+                  if (homeShowMissedBadge && missedCallsCount > 0) {
+                    Surface(
+                      shape = RoundedCornerShape(6.dp),
+                      color = MaterialTheme.colorScheme.errorContainer,
+                    ) {
+                      Text(
+                        text = "$missedCallsCount",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                      )
+                    }
+                  }
+                }
+                TextButton(
+                  onClick = onOpenRecents,
+                  contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                ) {
+                  Text("All", style = MaterialTheme.typography.labelMedium)
+                }
+              }
+              HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+
+              if (allRecentCalls.isEmpty()) {
+                Box(
+                  modifier = Modifier.weight(1f).fillMaxWidth().padding(10.dp),
+                  contentAlignment = Alignment.Center,
+                ) {
+                  Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                  ) {
+                    Icon(
+                      imageVector = Icons.Rounded.History,
+                      contentDescription = null,
+                      tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                      modifier = Modifier.size(28.dp),
+                    )
+                    Text(
+                      text = "No recent calls yet",
+                      style = MaterialTheme.typography.bodySmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                      textAlign = TextAlign.Center,
+                    )
+                  }
+                }
+              } else {
+                LazyColumn(
+                  modifier = Modifier.weight(1f).fillMaxWidth(),
+                  contentPadding = PaddingValues(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 84.dp),
+                  verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                  items(
+                    items = allRecentCalls,
+                    key = { it.id },
+                    contentType = { "home_recent_col_row" },
+                  ) { entry ->
+                    HomeRecentColumnRow(
+                      entry = entry,
+                      onCall = { onCallFavorite(entry.number, entry.cachedName) },
+                    )
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
       }
     }
   }
@@ -869,7 +855,7 @@ fun FavoritesScreen(
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
           HomeToggleRow("Search Bar", homeShowSearchBar, onToggleHomeSearchBar)
           HomeToggleRow("Quick Tool Chips", homeShowQuickTools, onToggleHomeQuickTools)
-          HomeToggleRow("Recent Calls Preview", homeShowRecentCalls, onToggleHomeRecentCalls)
+          HomeToggleRow("Recent Calls Column", homeShowRecentCalls, onToggleHomeRecentCalls)
           HomeToggleRow("Missed Call Indicator", homeShowMissedBadge, onToggleHomeMissedBadge)
         }
       },
@@ -1414,3 +1400,148 @@ private fun HomeToggleRow(
     Switch(checked = checked, onCheckedChange = onCheckedChange)
   }
 }
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HomeFavoriteColumnRow(
+  favorite: FavoriteEntity,
+  onCall: () -> Unit,
+  onMore: () -> Unit,
+  modifier: Modifier = Modifier,
+) {
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+    modifier =
+      modifier
+        .fillMaxWidth()
+        .defaultMinSize(minHeight = 48.dp)
+        .clip(RoundedCornerShape(12.dp))
+        .combinedClickable(onClick = onCall, onLongClick = onMore)
+        .testTag("favorite_row_${favorite.normalizedNumber}"),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+      ContactAvatar(name = favorite.displayName, photoUri = favorite.photoUri, size = 32.dp)
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = favorite.displayName,
+          style = MaterialTheme.typography.bodyMedium,
+          fontWeight = FontWeight.SemiBold,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = favorite.phoneNumber,
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+      Icon(
+        imageVector = Icons.Rounded.Call,
+        contentDescription = "Call ${favorite.displayName}",
+        tint = LocalADailerColors.current.callGreen,
+        modifier = Modifier.size(15.dp),
+      )
+    }
+  }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HomeFavoriteMiniTile(
+  favorite: FavoriteEntity,
+  onCall: () -> Unit,
+  onMore: () -> Unit,
+) {
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+    modifier =
+      Modifier.fillMaxWidth()
+        .defaultMinSize(minHeight = 64.dp)
+        .clip(RoundedCornerShape(12.dp))
+        .combinedClickable(onClick = onCall, onLongClick = onMore)
+        .testTag("favorite_card_${favorite.normalizedNumber}"),
+  ) {
+    Column(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 8.dp),
+      horizontalAlignment = Alignment.CenterHorizontally,
+      verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+      ContactAvatar(name = favorite.displayName, photoUri = favorite.photoUri, size = 30.dp)
+      Text(
+        text = favorite.displayName,
+        style = MaterialTheme.typography.labelSmall,
+        fontWeight = FontWeight.SemiBold,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        textAlign = TextAlign.Center,
+      )
+    }
+  }
+}
+
+@Composable
+private fun HomeRecentColumnRow(
+  entry: CallLogEntry,
+  onCall: () -> Unit,
+) {
+  val semantic = LocalADailerColors.current
+  val isMissed = entry.type == CallType.MISSED || entry.type == CallType.REJECTED
+  val iconTint = if (isMissed) semantic.missedCoral else semantic.callGreen
+  val icon =
+    when (entry.type) {
+      CallType.OUTGOING -> Icons.AutoMirrored.Rounded.CallMade
+      CallType.MISSED, CallType.REJECTED -> Icons.AutoMirrored.Rounded.CallMissed
+      else -> Icons.AutoMirrored.Rounded.CallReceived
+    }
+
+  Surface(
+    shape = RoundedCornerShape(12.dp),
+    color =
+      if (isMissed) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
+      else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f),
+    modifier =
+      Modifier.fillMaxWidth()
+        .defaultMinSize(minHeight = 48.dp)
+        .clip(RoundedCornerShape(12.dp))
+        .clickable(onClick = onCall),
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp),
+      verticalAlignment = Alignment.CenterVertically,
+      horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+      Icon(
+        imageVector = icon,
+        contentDescription = entry.type.name,
+        tint = iconTint,
+        modifier = Modifier.size(16.dp),
+      )
+      Column(modifier = Modifier.weight(1f)) {
+        Text(
+          text = entry.cachedName?.takeIf { it.isNotBlank() } ?: entry.formattedNumber,
+          style = MaterialTheme.typography.bodyMedium,
+          fontWeight = if (isMissed) FontWeight.SemiBold else FontWeight.Medium,
+          color = if (isMissed) semantic.missedCoral else MaterialTheme.colorScheme.onSurface,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+          text = PhoneNumberUtilsEx.formatRelativeTimestamp(entry.timestampMillis),
+          style = MaterialTheme.typography.labelSmall,
+          color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
+        )
+      }
+    }
+  }
+}
+

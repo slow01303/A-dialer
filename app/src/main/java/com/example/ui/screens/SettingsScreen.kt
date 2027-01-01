@@ -19,11 +19,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.Analytics
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
@@ -142,6 +144,8 @@ fun SettingsScreen(
   onToggleHomeRecentCalls: (Boolean) -> Unit = {},
   onToggleHomeMissedBadge: (Boolean) -> Unit = {},
   onSelectAppLanguage: (AppLanguage) -> Unit = {},
+  onOpenSpeedDial: () -> Unit = {},
+  showBackButton: Boolean = true,
   modifier: Modifier = Modifier,
 ) {
   var showBlockDialog by remember { mutableStateOf(false) }
@@ -150,8 +154,10 @@ fun SettingsScreen(
     TopAppBar(
       title = { Text("Dialer Settings") },
       navigationIcon = {
-        IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_button")) {
-          Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Navigate back")
+        if (showBackButton) {
+          IconButton(onClick = onBack, modifier = Modifier.testTag("settings_back_button")) {
+            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Navigate back")
+          }
         }
       },
     )
@@ -232,17 +238,41 @@ fun SettingsScreen(
               modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
             )
             ListItem(
-              headlineContent = { Text("App Lock & Biometrics") },
+              headlineContent = { Text("Speed Dial (1–9)") },
               supportingContent = {
-                Text(if (appLockConfig.isEnabled) "PIN Active • Protected sections enabled" else "Off")
+                Text(
+                  if (speedDials.isEmpty()) "Assign quick-call contacts to keys 1–9"
+                  else "${speedDials.size} of 9 slots assigned"
+                )
               },
-              leadingContent = { Icon(Icons.Rounded.Lock, null, tint = MaterialTheme.colorScheme.primary) },
-              modifier = Modifier.clickable(onClick = onOpenAppLock).testTag("settings_open_applock"),
+              leadingContent = { Icon(Icons.Rounded.Bolt, null, tint = MaterialTheme.colorScheme.primary) },
+              trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
+              modifier = Modifier.clickable(onClick = onOpenSpeedDial).testTag("settings_open_speed_dial"),
+            )
+            ListItem(
+              headlineContent = { Text("Call Analysis & Statistics") },
+              supportingContent = { Text("Dialed & received talk time, trends, and CSV/PDF reports") },
+              leadingContent = { Icon(Icons.Rounded.Analytics, null, tint = MaterialTheme.colorScheme.primary) },
+              trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
+              modifier = Modifier.clickable(onClick = onOpenCallStats).testTag("settings_open_stats"),
+            )
+            ListItem(
+              headlineContent = { Text("Call Recordings") },
+              supportingContent = {
+                Text(
+                  if (recordingsCount == 0) "Manage recorded calls & auto-record rules"
+                  else "$recordingsCount recordings saved"
+                )
+              },
+              leadingContent = { Icon(Icons.Rounded.Mic, null, tint = MaterialTheme.colorScheme.primary) },
+              trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
+              modifier = Modifier.clickable(onClick = onOpenCallRecordings).testTag("settings_open_recordings"),
             )
             ListItem(
               headlineContent = { Text("Private Contacts Vault") },
               supportingContent = { Text("Encrypted hidden contacts & call privacy") },
               leadingContent = { Icon(Icons.Rounded.VisibilityOff, null, tint = MaterialTheme.colorScheme.primary) },
+              trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
               modifier = Modifier.clickable(onClick = onOpenPrivateContacts).testTag("settings_open_private"),
             )
             ListItem(
@@ -259,24 +289,30 @@ fun SettingsScreen(
                 Text(backupSubtitle)
               },
               leadingContent = { Icon(Icons.Rounded.Backup, null, tint = MaterialTheme.colorScheme.primary) },
+              trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
               modifier = Modifier.clickable(onClick = onOpenBackupRestore).testTag("settings_open_backup"),
             )
             ListItem(
-              headlineContent = { Text("Call Statistics") },
-              supportingContent = { Text("Analytics, trends, and CSV/PDF reports") },
-              leadingContent = { Icon(Icons.Rounded.Analytics, null, tint = MaterialTheme.colorScheme.primary) },
-              modifier = Modifier.clickable(onClick = onOpenCallStats).testTag("settings_open_stats"),
+              headlineContent = { Text("App Lock & Biometrics") },
+              supportingContent = {
+                Text(if (appLockConfig.isEnabled) "PIN Active • Protected sections enabled" else "Off")
+              },
+              leadingContent = { Icon(Icons.Rounded.Lock, null, tint = MaterialTheme.colorScheme.primary) },
+              trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
+              modifier = Modifier.clickable(onClick = onOpenAppLock).testTag("settings_open_applock"),
             )
             ListItem(
               headlineContent = { Text("Call Back Reminders") },
               supportingContent = { Text("Scheduled follow-up notifications") },
               leadingContent = { Icon(Icons.Rounded.Alarm, null, tint = MaterialTheme.colorScheme.primary) },
+              trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
               modifier = Modifier.clickable(onClick = onOpenReminders).testTag("settings_open_reminders"),
             )
             ListItem(
               headlineContent = { Text("Smart Number Scanner") },
               supportingContent = { Text("Extract & validate international & BD numbers") },
               leadingContent = { Icon(Icons.Rounded.DocumentScanner, null, tint = MaterialTheme.colorScheme.primary) },
+              trailingContent = { Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, null) },
               modifier = Modifier.clickable(onClick = onOpenSmartScanner).testTag("settings_open_scanner"),
             )
             SettingSwitchRow(

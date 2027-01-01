@@ -395,7 +395,7 @@ private fun SpeedDialSlotCard(
             )
           }
         }
-      } else if (assigned != null) {
+      } else {
         ContactAvatar(name = assigned.displayName, photoUri = assigned.photoUri, size = 44.dp)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {

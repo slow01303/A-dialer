@@ -1,11 +1,17 @@
 package com.example.ui.incall
 
 import android.Manifest
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.telecom.CallAudioState
+import android.view.KeyEvent
 import android.view.WindowManager
+import androidx.core.content.ContextCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -42,6 +48,7 @@ import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Bluetooth
 import androidx.compose.material.icons.rounded.BluetoothAudio
@@ -50,6 +57,7 @@ import androidx.compose.material.icons.rounded.Dialpad
 import androidx.compose.material.icons.rounded.FiberManualRecord
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
+import androidx.compose.material.icons.rounded.NotificationsOff
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Stop
@@ -97,6 +105,17 @@ import kotlinx.coroutines.delay
 
 class InCallActivity : ComponentActivity() {
 
+  private var consumedSilenceKeyDown: Int? = null
+
+  private val screenOffSilenceReceiver =
+    object : BroadcastReceiver() {
+      override fun onReceive(context: Context?, intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SCREEN_OFF && CallManager.hasRingingCall()) {
+          CallManager.silenceIncomingCall()
+        }
+      }
+    }
+
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -111,6 +130,15 @@ class InCallActivity : ComponentActivity() {
       )
     }
     enableEdgeToEdge()
+
+    runCatching {
+      ContextCompat.registerReceiver(
+        this,
+        screenOffSilenceReceiver,
+        IntentFilter(Intent.ACTION_SCREEN_OFF),
+        ContextCompat.RECEIVER_NOT_EXPORTED,
+      )
+    }
 
     setContent {
       MyApplicationTheme(themeMode = ThemeMode.DARK) {
@@ -132,7 +160,10 @@ class InCallActivity : ComponentActivity() {
         LaunchedEffect(callState?.state) {
           if (callState == null || callState?.state == CallLifecycleState.DISCONNECTED) {
             delay(550)
-            finish()
+            val latest = CallManager.callState.value
+            if (latest == null || latest.state == CallLifecycleState.DISCONNECTED) {
+              finish()
+            }
           }
         }
 
@@ -141,6 +172,7 @@ class InCallActivity : ComponentActivity() {
           recordingState = recordingState,
           onAnswer = { CallManager.answerCall() },
           onDecline = { CallManager.rejectCall() },
+          onSilence = { CallManager.silenceIncomingCall() },
           onDisconnect = { CallManager.disconnectCall() },
           onToggleMute = { CallManager.toggleMute() },
           onToggleSpeaker = { CallManager.toggleSpeaker() },
@@ -169,6 +201,56 @@ class InCallActivity : ComponentActivity() {
       }
     }
   }
+
+  override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+    if (CallManager.hasRingingCall()) {
+      val keyCode = event.keyCode
+      val isSilenceTriggerKey =
+        keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+          keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+          keyCode == KeyEvent.KEYCODE_VOLUME_MUTE ||
+          keyCode == KeyEvent.KEYCODE_MUTE ||
+          keyCode == KeyEvent.KEYCODE_POWER ||
+          keyCode == KeyEvent.KEYCODE_CAMERA ||
+          keyCode == KeyEvent.KEYCODE_FOCUS ||
+          keyCode == KeyEvent.KEYCODE_BACK ||
+          keyCode == KeyEvent.KEYCODE_MENU ||
+          keyCode == KeyEvent.KEYCODE_HEADSETHOOK ||
+          keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+          keyCode == KeyEvent.KEYCODE_APP_SWITCH ||
+          keyCode == KeyEvent.KEYCODE_CALL
+
+      if (isSilenceTriggerKey) {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+          val alreadySilenced = CallManager.callState.value?.isRingerSilenced == true
+          if (!alreadySilenced) {
+            CallManager.silenceIncomingCall()
+            consumedSilenceKeyDown = keyCode
+            return true
+          }
+          // Even if already silenced, keep volume buttons from changing system ring volume during ringing
+          if (
+            keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+              keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+              keyCode == KeyEvent.KEYCODE_VOLUME_MUTE ||
+              keyCode == KeyEvent.KEYCODE_BACK
+          ) {
+            consumedSilenceKeyDown = keyCode
+            return true
+          }
+        } else if (event.action == KeyEvent.ACTION_UP && consumedSilenceKeyDown == keyCode) {
+          consumedSilenceKeyDown = null
+          return true
+        }
+      }
+    }
+    return super.dispatchKeyEvent(event)
+  }
+
+  override fun onDestroy() {
+    runCatching { unregisterReceiver(screenOffSilenceReceiver) }
+    super.onDestroy()
+  }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -183,6 +265,7 @@ fun InCallScreen(
   onToggleBluetooth: () -> Unit,
   onToggleHold: () -> Unit,
   onDtmfDigit: (Char) -> Unit,
+  onSilence: () -> Unit = {},
   recordingState: CallRecordingUiState = CallRecordingUiState(),
   onToggleRecord: () -> Unit = {},
   onToggleRecordPause: () -> Unit = {},
@@ -387,11 +470,53 @@ fun InCallScreen(
 
         // Bottom Controls
         if (isRinging) {
-          IncomingCallSlideControls(
-            onAnswer = onAnswer,
-            onDecline = onDecline,
-            modifier = Modifier.padding(bottom = 16.dp),
-          )
+          Column(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+          ) {
+            Surface(
+              onClick = { if (!callState.isRingerSilenced) onSilence() },
+              shape = RoundedCornerShape(50),
+              color =
+                if (callState.isRingerSilenced) Color.White.copy(alpha = 0.08f)
+                else Color.White.copy(alpha = 0.16f),
+              border =
+                BorderStroke(
+                  1.dp,
+                  if (callState.isRingerSilenced) Color.White.copy(alpha = 0.16f)
+                  else Color.White.copy(alpha = 0.35f),
+                ),
+              modifier = Modifier.testTag("incall_silence_button"),
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+              ) {
+                Icon(
+                  imageVector =
+                    if (callState.isRingerSilenced) Icons.Rounded.NotificationsOff
+                    else Icons.AutoMirrored.Rounded.VolumeOff,
+                  contentDescription = stringResource(R.string.cd_silence_call),
+                  tint = if (callState.isRingerSilenced) Color.White.copy(alpha = 0.72f) else Color.White,
+                  modifier = Modifier.size(18.dp),
+                )
+                Text(
+                  text =
+                    if (callState.isRingerSilenced) "Silenced for this call"
+                    else "Silence • Press any button",
+                  style = MaterialTheme.typography.labelLarge,
+                  fontFamily = SpaceGroteskFontFamily,
+                  color = if (callState.isRingerSilenced) Color.White.copy(alpha = 0.72f) else Color.White,
+                )
+              }
+            }
+            IncomingCallSlideControls(
+              onAnswer = onAnswer,
+              onDecline = onDecline,
+            )
+          }
         } else {
           Column(
             modifier = Modifier.fillMaxWidth().padding(bottom = 20.dp),

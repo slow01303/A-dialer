@@ -71,9 +71,13 @@ class ADailerInCallService : InCallService() {
         }
       }
 
+      if (getCompatCallState(call) == Call.STATE_DISCONNECTED) {
+        return@launch
+      }
+
       CallManager.onCallAdded(call, applicationContext)
 
-      if (stateCompat == Call.STATE_RINGING) {
+      if (getCompatCallState(call) == Call.STATE_RINGING) {
         val callerContext =
           withContext(Dispatchers.IO) {
             CallManager.getAlertController()?.lookupCallerAlertContext(rawNumber)

@@ -48,6 +48,7 @@ object CallNotificationManager {
 
   const val ACTION_ANSWER = "com.example.action.ANSWER_CALL"
   const val ACTION_DECLINE = "com.example.action.DECLINE_CALL"
+  const val ACTION_SILENCE = "com.example.action.SILENCE_CALL"
   const val ACTION_HANGUP = "com.example.action.HANGUP_CALL"
   const val ACTION_DISMISS_MISSED_CALLS = "com.example.action.DISMISS_MISSED_CALLS"
 
@@ -120,12 +121,14 @@ object CallNotificationManager {
       else callState.callerName.ifBlank { callState.callerNumber.ifBlank { "Unknown" } }
     val subLabel =
       when (callState.state) {
-        CallLifecycleState.RINGING ->
+        CallLifecycleState.RINGING -> {
+          val prefix = if (callState.isRingerSilenced) "Ringer silenced" else "Incoming call"
           if (!callState.isPrivateCaller && callState.callerNumber.isNotBlank()) {
-            "Incoming call • ${PhoneNumberUtilsEx.formatDisplayNumber(callState.callerNumber)}"
+            "$prefix • ${PhoneNumberUtilsEx.formatDisplayNumber(callState.callerNumber)}"
           } else {
-            "Incoming call"
+            prefix
           }
+        }
         CallLifecycleState.DIALING,
         CallLifecycleState.CONNECTING -> "Dialing..."
         CallLifecycleState.HOLDING -> "Call on hold"
@@ -141,6 +144,7 @@ object CallNotificationManager {
     val declinePendingIntent = createActionPendingIntent(context, ACTION_DECLINE, 101)
     val answerPendingIntent = createActionPendingIntent(context, ACTION_ANSWER, 102)
     val hangupPendingIntent = createActionPendingIntent(context, ACTION_HANGUP, 103)
+    val silencePendingIntent = createActionPendingIntent(context, ACTION_SILENCE, 104)
 
     val builder =
       NotificationCompat.Builder(context, channelId)
@@ -155,7 +159,7 @@ object CallNotificationManager {
         )
         .setOngoing(true)
         .setAutoCancel(false)
-        .setOnlyAlertOnce(!isIncoming)
+        .setOnlyAlertOnce(!isIncoming || callState.isRingerSilenced)
         .setPriority(
           if (isIncoming) NotificationCompat.PRIORITY_MAX else NotificationCompat.PRIORITY_LOW
         )
@@ -174,6 +178,9 @@ object CallNotificationManager {
       builder
         .addAction(0, context.getString(R.string.action_decline), declinePendingIntent)
         .addAction(0, context.getString(R.string.action_answer), answerPendingIntent)
+      if (!callState.isRingerSilenced) {
+        builder.addAction(0, context.getString(R.string.action_silence), silencePendingIntent)
+      }
     } else {
       builder.addAction(0, context.getString(R.string.action_hang_up), hangupPendingIntent)
     }
@@ -494,6 +501,7 @@ class CallNotificationActionReceiver : BroadcastReceiver() {
         } catch (_: Throwable) {}
       }
       CallNotificationManager.ACTION_DECLINE -> CallManager.rejectCall()
+      CallNotificationManager.ACTION_SILENCE -> CallManager.silenceIncomingCall()
       CallNotificationManager.ACTION_HANGUP -> CallManager.disconnectCall()
       CallNotificationManager.ACTION_DISMISS_MISSED_CALLS -> {
         val pendingResult: PendingResult? = goAsync()

@@ -702,6 +702,7 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
           }
 
           _rawCallLog.value = systemRepo.loadCallLog(emptyMap())
+          contactsRepo.ensureContactsObserverRegistered()
           contactsRepo.syncCallLogUsageChanges()
           recomputeStatisticsInternal()
           WidgetUpdater.refreshAllWidgets(getApplication())
@@ -1536,10 +1537,16 @@ class DialerViewModel(application: Application) : AndroidViewModel(application) 
         val (weekStart, _) = CallStatisticsRepository.dateRangeMillis(StatsDateFilter.LAST_7_DAYS, null, null)
         val (monthStart, _) = CallStatisticsRepository.dateRangeMillis(StatsDateFilter.THIS_MONTH, null, null)
         val allRecent = _rawCallLog.value
+        val todayEntries = allRecent.filter { it.timestampMillis >= todayStart }
+        val weekEntries = allRecent.filter { it.timestampMillis >= weekStart }
+        val monthEntries = allRecent.filter { it.timestampMillis >= monthStart }
         base.copy(
-          callsTodayCount = allRecent.count { it.timestampMillis >= todayStart },
-          callsThisWeekCount = allRecent.count { it.timestampMillis >= weekStart },
-          callsThisMonthCount = allRecent.count { it.timestampMillis >= monthStart },
+          callsTodayCount = todayEntries.size,
+          callsThisWeekCount = weekEntries.size,
+          callsThisMonthCount = monthEntries.size,
+          todayDurationSeconds = todayEntries.sumOf { it.durationSeconds.coerceAtLeast(0L) },
+          weekDurationSeconds = weekEntries.sumOf { it.durationSeconds.coerceAtLeast(0L) },
+          monthDurationSeconds = monthEntries.sumOf { it.durationSeconds.coerceAtLeast(0L) },
         )
       }
     _callStatsSummary.value = summary

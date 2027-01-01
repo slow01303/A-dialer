@@ -2,10 +2,12 @@ package com.example
 
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import androidx.room.Room
 import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
@@ -58,7 +60,7 @@ class ExampleRobolectricTest {
     composeTestRule.onNodeWithText("Your Favorite Contacts").assertIsDisplayed()
     composeTestRule.onNodeWithTag("nav_tab_favorites").assertIsDisplayed()
     composeTestRule.onNodeWithTag("nav_tab_groups").assertIsDisplayed()
-    composeTestRule.onNodeWithTag("nav_tab_speed_dial").assertIsDisplayed()
+    composeTestRule.onNodeWithTag("nav_tab_settings").assertIsDisplayed()
     composeTestRule.onNodeWithTag("open_keypad_button").assertIsDisplayed()
 
     // Tap Open Keypad
@@ -90,7 +92,13 @@ class ExampleRobolectricTest {
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithText("Contact Groups").assertIsDisplayed()
 
-    composeTestRule.onNodeWithTag("nav_tab_speed_dial").performClick()
+    composeTestRule.onNodeWithTag("nav_tab_settings").performClick()
+    composeTestRule.waitForIdle()
+    composeTestRule.onNodeWithText("Dialer Settings").assertIsDisplayed()
+    composeTestRule
+      .onNodeWithTag("settings_lazy_list")
+      .performScrollToNode(hasTestTag("settings_open_speed_dial"))
+    composeTestRule.onNodeWithTag("settings_open_speed_dial").performClick()
     composeTestRule.waitForIdle()
     composeTestRule.onNodeWithText("Speed Dial (1–9)").assertIsDisplayed()
     composeTestRule.onNodeWithTag("add_speed_dial_button").assertIsDisplayed()

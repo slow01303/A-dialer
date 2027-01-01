@@ -30,6 +30,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -49,6 +50,7 @@ data class CallerAlertContext(
 class IncomingCallAlertController(private val appContext: Context) {
 
   private var activeCallToken: String? = null
+  private val silencedCallTokens = mutableSetOf<String>()
   private var activeRingtone: Ringtone? = null
   private var isCurrentlyRinging: Boolean = false
   private var isCurrentlyVibrating: Boolean = false
@@ -74,6 +76,14 @@ class IncomingCallAlertController(private val appContext: Context) {
     callerContext: CallerAlertContext,
     hasOngoingNonRingingCall: Boolean = false,
   ): IncomingAlertPolicy {
+    if (callToken in silencedCallTokens) {
+      return IncomingAlertPolicy(
+        shouldRing = false,
+        shouldVibrate = false,
+        reason = "Call $callToken was silenced by user",
+      )
+    }
+
     if (activeCallToken == callToken && (isCurrentlyRinging || isCurrentlyVibrating)) {
       return IncomingAlertPolicy(
         shouldRing = isCurrentlyRinging,
@@ -106,15 +116,48 @@ class IncomingCallAlertController(private val appContext: Context) {
     return policy
   }
 
+  /**
+   * Immediately stops ringtone, vibration, and camera flash alert ONLY for this call token,
+   * without changing the device ring volume or silencing future calls.
+   */
+  fun silenceCall(callToken: String? = activeCallToken): Boolean {
+    val targetToken = callToken ?: activeCallToken
+    if (targetToken != null) {
+      silencedCallTokens.add(targetToken)
+    }
+    val wasAlerting = isCurrentlyRinging || isCurrentlyVibrating || flashJob?.isActive == true
+    if (callToken == null || activeCallToken == null || activeCallToken == callToken) {
+      unregisterRingerModeObserver()
+      stopRingtone()
+      stopVibration()
+      stopFlashAlert()
+    }
+    return wasAlerting || targetToken != null
+  }
+
+  fun isCallSilenced(callToken: String? = activeCallToken): Boolean =
+    callToken != null && callToken in silencedCallTokens
+
   fun stopAlert(callToken: String? = null) {
     if (callToken != null && activeCallToken != null && activeCallToken != callToken) {
+      silencedCallTokens.remove(callToken)
       return
+    }
+    if (callToken != null) {
+      silencedCallTokens.remove(callToken)
+    } else {
+      silencedCallTokens.clear()
     }
     activeCallToken = null
     unregisterRingerModeObserver()
     stopRingtone()
     stopVibration()
     stopFlashAlert()
+  }
+
+  fun release() {
+    stopAlert(null)
+    flashScope.cancel()
   }
 
   fun previewPattern(pattern: VibrationPattern): Boolean {
@@ -371,7 +414,8 @@ class IncomingCallAlertController(private val appContext: Context) {
       object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
           if (intent?.action != AudioManager.RINGER_MODE_CHANGED_ACTION) return
-          if (activeCallToken == null) return
+          val currentToken = activeCallToken ?: return
+          if (currentToken in silencedCallTokens) return
           val updatedPolicy =
             evaluatePolicyForCurrentEnvironment(
               prefs = lastKnownPrefs,
@@ -439,16 +483,6 @@ class IncomingCallAlertController(private val appContext: Context) {
       runCatching {
         val ringtones = ADailerDatabase.getInstance(appContext).dialerDao().getContactRingtonesList()
         customRingtone = ringtones.firstOrNull { it.contactId == contactId }?.ringtoneUri
-      }
-    } else if (customRingtone == null && rawNumber.isNotBlank()) {
-      val normalized = PhoneNumberUtilsEx.normalize(rawNumber)
-      if (normalized.isNotEmpty()) {
-        runCatching {
-          val ringtones = ADailerDatabase.getInstance(appContext).dialerDao().getContactRingtonesList()
-          if (ringtones.isNotEmpty()) {
-            // Contacts Provider lookup was attempted above; keep customRingtone null if no contact matched
-          }
-        }
       }
     }
 

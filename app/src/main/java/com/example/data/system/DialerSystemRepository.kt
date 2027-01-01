@@ -181,7 +181,12 @@ class DialerSystemRepository(private val context: Context) {
               val acctName = if (nameIdx >= 0) rawCursor.getString(nameIdx)?.trim().orEmpty() else ""
               if (cid.isNotEmpty() && acctName.isNotEmpty()) {
                 allAccountsByContactId.getOrPut(cid) { mutableSetOf() }.add(acctName)
-                if (acctType == GoogleAccountInfo.GOOGLE_ACCOUNT_TYPE) {
+                val isGoogleOrMail =
+                  GoogleAccountInfo.isGoogleOrMailAccountType(acctType) ||
+                    (GoogleAccountInfo.isEmailLikeAccountName(acctName) &&
+                      !acctType.contains("whatsapp", ignoreCase = true) &&
+                      !acctType.contains("telegram", ignoreCase = true))
+                if (isGoogleOrMail) {
                   googleAccountsByContactId.getOrPut(cid) { mutableSetOf() }.add(acctName)
                 }
               }
@@ -199,6 +204,7 @@ class DialerSystemRepository(private val context: Context) {
           ContactsContract.CommonDataKinds.Phone.LOOKUP_KEY,
           ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY,
           ContactsContract.CommonDataKinds.Phone.NUMBER,
+          ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER,
           ContactsContract.CommonDataKinds.Phone.TYPE,
           ContactsContract.CommonDataKinds.Phone.LABEL,
           ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI,
@@ -206,6 +212,7 @@ class DialerSystemRepository(private val context: Context) {
           ContactsContract.CommonDataKinds.Phone.CUSTOM_RINGTONE,
         )
 
+      var phoneQuerySucceeded = false
       try {
         context.contentResolver
           .query(
@@ -216,35 +223,39 @@ class DialerSystemRepository(private val context: Context) {
             "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY} ASC",
           )
           ?.use { cursor ->
-            val idIdx =
-              cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
-            val lookupIdx =
-              cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.LOOKUP_KEY)
+            phoneQuerySucceeded = true
+            val idIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
+            val lookupIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.LOOKUP_KEY)
             val nameIdx =
-              cursor.getColumnIndexOrThrow(
-                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY
-              )
-            val numIdx = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.NUMBER)
-            val typeIdx = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.TYPE)
-            val labelIdx = cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.LABEL)
+              cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY)
+            val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+            val normNumIdx =
+              cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER)
+            val typeIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.TYPE)
+            val labelIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.LABEL)
             val photoIdx =
-              cursor.getColumnIndexOrThrow(
-                ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI
-              )
-            val starredIdx =
-              cursor.getColumnIndexOrThrow(ContactsContract.CommonDataKinds.Phone.STARRED)
+              cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI)
+            val starredIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.STARRED)
             val ringtoneIdx =
               cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CUSTOM_RINGTONE)
 
             while (cursor.moveToNext()) {
-              val contactId = cursor.getString(idIdx) ?: continue
-              val lookupKey = cursor.getString(lookupIdx) ?: contactId
-              val displayName = cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: "Unknown"
-              val rawNumber = cursor.getString(numIdx)?.trim().orEmpty()
+              val contactId = (if (idIdx >= 0) cursor.getString(idIdx) else null) ?: continue
+              val lookupKey =
+                (if (lookupIdx >= 0) cursor.getString(lookupIdx) else null) ?: contactId
+              val displayName =
+                (if (nameIdx >= 0) cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } else null)
+                  ?: "Unknown"
+              val rawNumber =
+                (if (numIdx >= 0) cursor.getString(numIdx)?.trim() else null)
+                  .takeIf { !it.isNullOrBlank() }
+                  ?: (if (normNumIdx >= 0) cursor.getString(normNumIdx)?.trim() else null).orEmpty()
               if (rawNumber.isEmpty()) continue
               val normalized = PhoneNumberUtilsEx.normalize(rawNumber)
-              val phoneType = cursor.getInt(typeIdx)
-              val customLabel = cursor.getString(labelIdx)
+              val phoneType =
+                if (typeIdx >= 0) cursor.getInt(typeIdx)
+                else ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
+              val customLabel = if (labelIdx >= 0) cursor.getString(labelIdx) else null
               val label =
                 ContactsContract.CommonDataKinds.Phone.getTypeLabel(
                     context.resources,
@@ -252,8 +263,8 @@ class DialerSystemRepository(private val context: Context) {
                     customLabel,
                   )
                   .toString()
-              val photoUri = cursor.getString(photoIdx)
-              val starred = cursor.getInt(starredIdx) == 1
+              val photoUri = if (photoIdx >= 0) cursor.getString(photoIdx) else null
+              val starred = starredIdx >= 0 && cursor.getInt(starredIdx) == 1
               val customRingtoneUri =
                 if (ringtoneIdx >= 0) cursor.getString(ringtoneIdx)?.takeIf { it.isNotBlank() }
                 else null
@@ -283,8 +294,125 @@ class DialerSystemRepository(private val context: Context) {
       } catch (_: SecurityException) {
         return@withContext emptyList()
       } catch (_: Throwable) {
-        return@withContext emptyList()
+        // Proceed to Data.CONTENT_URI recovery scan below.
       }
+
+      // 3. Recovery scan via Data.CONTENT_URI for synced/mail/WhatsApp contacts missing from Phone.CONTENT_URI
+      try {
+        val whatsAppFallbacks = mutableMapOf<String, MutableList<PhoneNumberEntry>>()
+        val existingIdsAtStart = contactMap.keys.toSet()
+        context.contentResolver
+          .query(
+            ContactsContract.Data.CONTENT_URI,
+            arrayOf(
+              ContactsContract.Data.CONTACT_ID,
+              ContactsContract.Data.LOOKUP_KEY,
+              ContactsContract.Data.DISPLAY_NAME_PRIMARY,
+              ContactsContract.Data.MIMETYPE,
+              ContactsContract.Data.DATA1,
+              ContactsContract.Data.DATA2,
+              ContactsContract.Data.DATA3,
+              ContactsContract.Data.DATA4,
+              ContactsContract.Data.PHOTO_THUMBNAIL_URI,
+            ),
+            "${ContactsContract.Data.MIMETYPE} IN (?,?,?)",
+            arrayOf(
+              ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
+              GoogleAccountInfo.WHATSAPP_PROFILE_MIME,
+              GoogleAccountInfo.WHATSAPP_VOIP_CALL_MIME,
+            ),
+            null,
+          )
+          ?.use { cursor ->
+            phoneQuerySucceeded = true
+            val idIdx = cursor.getColumnIndex(ContactsContract.Data.CONTACT_ID)
+            val lookupIdx = cursor.getColumnIndex(ContactsContract.Data.LOOKUP_KEY)
+            val nameIdx = cursor.getColumnIndex(ContactsContract.Data.DISPLAY_NAME_PRIMARY)
+            val mimeIdx = cursor.getColumnIndex(ContactsContract.Data.MIMETYPE)
+            val d1Idx = cursor.getColumnIndex(ContactsContract.Data.DATA1)
+            val d2Idx = cursor.getColumnIndex(ContactsContract.Data.DATA2)
+            val d3Idx = cursor.getColumnIndex(ContactsContract.Data.DATA3)
+            val d4Idx = cursor.getColumnIndex(ContactsContract.Data.DATA4)
+            val photoIdx = cursor.getColumnIndex(ContactsContract.Data.PHOTO_THUMBNAIL_URI)
+
+            while (cursor.moveToNext()) {
+              val contactId = (if (idIdx >= 0) cursor.getString(idIdx) else null) ?: continue
+              if (contactId in existingIdsAtStart) continue
+              val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
+              val d1 = if (d1Idx >= 0) cursor.getString(d1Idx)?.trim().orEmpty() else ""
+              val d4 = if (d4Idx >= 0) cursor.getString(d4Idx)?.trim().orEmpty() else ""
+              val lookupKey =
+                (if (lookupIdx >= 0) cursor.getString(lookupIdx) else null) ?: contactId
+              val displayName =
+                (if (nameIdx >= 0) cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } else null)
+                  ?: "Unknown"
+              val photoUri = if (photoIdx >= 0) cursor.getString(photoIdx) else null
+
+              when (mime) {
+                ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE -> {
+                  val rawNumber = d1.ifBlank { d4 }
+                  if (rawNumber.isEmpty()) continue
+                  val norm = PhoneNumberUtilsEx.normalize(rawNumber)
+                  val phoneType =
+                    if (d2Idx >= 0) cursor.getInt(d2Idx)
+                    else ContactsContract.CommonDataKinds.Phone.TYPE_MOBILE
+                  val customLabel = if (d3Idx >= 0) cursor.getString(d3Idx) else null
+                  val label =
+                    ContactsContract.CommonDataKinds.Phone.getTypeLabel(
+                        context.resources,
+                        phoneType,
+                        customLabel,
+                      )
+                      .toString()
+                  val builder =
+                    contactMap.getOrPut(contactId) {
+                      MutableContactBuilder(
+                        id = contactId,
+                        lookupKey = lookupKey,
+                        displayName = displayName,
+                        photoUri = photoUri,
+                        isStarred = false,
+                        customRingtoneUri = null,
+                      )
+                    }
+                  if (builder.numbers.none { it.normalizedNumber == norm }) {
+                    builder.numbers.add(PhoneNumberEntry(rawNumber, norm, label))
+                  }
+                }
+                GoogleAccountInfo.WHATSAPP_PROFILE_MIME,
+                GoogleAccountInfo.WHATSAPP_VOIP_CALL_MIME -> {
+                  val extracted = GoogleAccountInfo.extractPhoneFromWhatsAppJid(d1) ?: continue
+                  val norm = PhoneNumberUtilsEx.normalize(extracted)
+                  val list = whatsAppFallbacks.getOrPut(contactId) { mutableListOf() }
+                  if (list.none { it.normalizedNumber == norm }) {
+                    list.add(PhoneNumberEntry(extracted, norm, "Mobile"))
+                  }
+                  contactMap.putIfAbsent(
+                    contactId,
+                    MutableContactBuilder(
+                      id = contactId,
+                      lookupKey = lookupKey,
+                      displayName = displayName,
+                      photoUri = photoUri,
+                      isStarred = false,
+                      customRingtoneUri = null,
+                    ),
+                  )
+                }
+              }
+            }
+          }
+        for ((cid, fallbackNumbers) in whatsAppFallbacks) {
+          val builder = contactMap[cid] ?: continue
+          if (builder.numbers.isEmpty()) {
+            builder.numbers.addAll(fallbackNumbers)
+          }
+        }
+      } catch (_: Throwable) {
+        if (!phoneQuerySucceeded) return@withContext emptyList()
+      }
+
+      if (!phoneQuerySucceeded) return@withContext emptyList()
 
       contactMap.values.mapNotNull { builder ->
         val primary = builder.numbers.firstOrNull()?.number ?: return@mapNotNull null
@@ -1329,7 +1457,10 @@ class DialerSystemRepository(private val context: Context) {
         val extraNumbers =
           duplicate.allNumbers.filter { it.normalizedNumber !in existingNormalized }
         for (entry in extraNumbers) {
-          addNumberToExistingContact(primary.id, entry.number)
+          val copied = addNumberToExistingContact(primary.id, entry.number)
+          if (!copied) {
+            return@withContext false
+          }
         }
         val deleted = deleteContact(duplicate)
         if (deleted) {

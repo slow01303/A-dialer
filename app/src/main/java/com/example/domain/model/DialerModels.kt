@@ -31,7 +31,7 @@ enum class AppLanguage(val label: String, val tag: String) {
 }
 
 enum class ContactSortOrder(val label: String) {
-  MOST_USED("Most Used"),
+  MOST_USED("Recents"),
   FIRST_NAME("First Name"),
   LAST_NAME("Last Name"),
 }
@@ -114,6 +114,37 @@ data class GoogleAccountInfo(
 ) {
   companion object {
     const val GOOGLE_ACCOUNT_TYPE = "com.google"
+    const val WHATSAPP_PROFILE_MIME = "vnd.android.cursor.item/vnd.com.whatsapp.profile"
+    const val WHATSAPP_VOIP_CALL_MIME = "vnd.android.cursor.item/vnd.com.whatsapp.voip.call"
+
+    fun isGoogleOrMailAccountType(accountType: String?): Boolean {
+      val t = accountType?.trim()?.lowercase(java.util.Locale.US).orEmpty()
+      if (t.isEmpty()) return false
+      return t == GOOGLE_ACCOUNT_TYPE ||
+        t.startsWith("com.google.") ||
+        t == "com.android.exchange" ||
+        t == "com.android.email" ||
+        t == "com.microsoft.office.outlook" ||
+        t == "org.davdroid" ||
+        t.contains("gmail") ||
+        t.contains("google") ||
+        t.contains("exchange") ||
+        t.contains("imap") ||
+        t.contains("pop3")
+    }
+
+    fun isEmailLikeAccountName(accountName: String?): Boolean {
+      val n = accountName?.trim().orEmpty()
+      return n.contains('@') && n.contains('.') && !n.contains(' ')
+    }
+
+    fun extractPhoneFromWhatsAppJid(raw: String?): String? {
+      val value = raw?.trim().orEmpty()
+      if (!value.endsWith("@s.whatsapp.net", ignoreCase = true)) return null
+      val localPart = value.substringBefore('@')
+      val digits = localPart.filter { it.isDigit() }
+      return if (digits.length >= 5) "+$digits" else null
+    }
   }
 }
 
@@ -255,6 +286,9 @@ data class CallStatisticsSummary(
   val callsTodayCount: Int = 0,
   val callsThisWeekCount: Int = 0,
   val callsThisMonthCount: Int = 0,
+  val todayDurationSeconds: Long = 0L,
+  val weekDurationSeconds: Long = 0L,
+  val monthDurationSeconds: Long = 0L,
 )
 
 data class PrivateContactDecrypted(

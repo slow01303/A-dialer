@@ -39,14 +39,17 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Bolt
+import androidx.compose.material.icons.automirrored.outlined.TrendingUp
+import androidx.compose.material.icons.automirrored.rounded.TrendingUp
 import androidx.compose.material.icons.outlined.Contacts
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.StarOutline
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Contacts
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -122,12 +125,14 @@ import com.example.ui.screens.PrivateContactsScreen
 import com.example.ui.screens.RecentsScreen
 import com.example.ui.screens.RemindersScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.MostUsedScreen
 import com.example.ui.screens.SmartNumberScannerDialog
 import com.example.ui.screens.SpeedDialAssignmentSheet
 import com.example.ui.screens.SpeedDialScreen
 import com.example.ui.theme.MyApplicationTheme
 
 const val ROUTE_FAVORITES = "favorites"
+const val ROUTE_MOST_USED = "most_used"
 const val ROUTE_RECENTS = "recents"
 const val ROUTE_CONTACTS = "contacts"
 const val ROUTE_GROUPS = "groups"
@@ -164,11 +169,11 @@ private val TOP_TABS =
       testTag = "nav_tab_favorites",
     ),
     TopLevelTab(
-      route = ROUTE_RECENTS,
-      labelRes = R.string.tab_recents,
-      selectedIcon = Icons.Rounded.History,
-      unselectedIcon = Icons.Outlined.History,
-      testTag = "nav_tab_recents",
+      route = ROUTE_MOST_USED,
+      labelRes = R.string.tab_most_used,
+      selectedIcon = Icons.AutoMirrored.Rounded.TrendingUp,
+      unselectedIcon = Icons.AutoMirrored.Outlined.TrendingUp,
+      testTag = "nav_tab_most_used",
     ),
     TopLevelTab(
       route = ROUTE_CONTACTS,
@@ -185,11 +190,11 @@ private val TOP_TABS =
       testTag = "nav_tab_groups",
     ),
     TopLevelTab(
-      route = ROUTE_SPEED_DIAL,
-      labelRes = R.string.tab_speed_dial,
-      selectedIcon = Icons.Rounded.Bolt,
-      unselectedIcon = Icons.Outlined.Bolt,
-      testTag = "nav_tab_speed_dial",
+      route = ROUTE_SETTINGS,
+      labelRes = R.string.tab_settings,
+      selectedIcon = Icons.Rounded.Settings,
+      unselectedIcon = Icons.Outlined.Settings,
+      testTag = "nav_tab_settings",
     ),
   )
 
@@ -197,8 +202,9 @@ private val TOP_TAB_INDICES = TOP_TABS.mapIndexed { index, tab -> tab.route to i
 
 private val SECONDARY_ROUTES =
   setOf(
+    ROUTE_RECENTS,
     ROUTE_KEYPAD,
-    ROUTE_SETTINGS,
+    ROUTE_SPEED_DIAL,
     ROUTE_CALL_STATS,
     ROUTE_CALL_RECORDINGS,
     ROUTE_REMINDERS,
@@ -581,6 +587,7 @@ fun ADailerAppRoot(
       ROUTE_PRIVATE_CONTACTS -> AppLockSection.PRIVATE_CONTACTS
       ROUTE_BACKUP_RESTORE -> AppLockSection.BACKUP_RESTORE
       ROUTE_RECENTS,
+      ROUTE_MOST_USED,
       ROUTE_CALL_STATS -> AppLockSection.CALL_HISTORY
       ROUTE_SETTINGS,
       ROUTE_APP_LOCK -> AppLockSection.SETTINGS
@@ -796,9 +803,7 @@ fun ADailerAppRoot(
                   onRemoveFavorite = viewModel::removeFavorite,
                   onMoveFavorite = viewModel::moveFavorite,
                   onOpenKeypad = { navController.navigate(ROUTE_KEYPAD) { launchSingleTop = true } },
-                  onOpenSettings = {
-                    navController.navigate(ROUTE_SETTINGS) { launchSingleTop = true }
-                  },
+                  onOpenSettings = { navigateToTab(ROUTE_SETTINGS) },
                   onRequestDefaultDialer = requestDefaultDialer,
                   onRequestPermissions = { permissionLauncher.launch(allDialerPermissions) },
                   onToggleGoogleAccount = viewModel::toggleGoogleAccount,
@@ -827,6 +832,7 @@ fun ADailerAppRoot(
                     navController.navigate(ROUTE_CALL_RECORDINGS) { launchSingleTop = true }
                   },
                   recentCallsPreview = homeCallLog.take(3),
+                  allRecentCalls = homeCallLog,
                   missedCallsCount = homeMissedCount,
                   homeShowSearchBar = preferences.homeShowSearchBar,
                   homeShowQuickTools = preferences.homeShowQuickTools,
@@ -840,16 +846,29 @@ fun ADailerAppRoot(
                     }
                   },
                   onOpenRecents = {
-                    navController.navigate(ROUTE_RECENTS) {
-                      popUpTo(navController.graph.findStartDestination().id) { saveState = true }
-                      launchSingleTop = true
-                      restoreState = true
-                    }
+                    navController.navigate(ROUTE_RECENTS) { launchSingleTop = true }
                   },
                   onToggleHomeSearchBar = viewModel::setHomeShowSearchBar,
                   onToggleHomeQuickTools = viewModel::setHomeShowQuickTools,
                   onToggleHomeRecentCalls = viewModel::setHomeShowRecentCalls,
                   onToggleHomeMissedBadge = viewModel::setHomeShowMissedBadge,
+                )
+              }
+
+              composable(ROUTE_MOST_USED) {
+                val callLog by viewModel.callLog.collectAsStateWithLifecycle()
+                val permissionStatus by viewModel.permissionStatus.collectAsStateWithLifecycle()
+
+                MostUsedScreen(
+                  callLog = callLog,
+                  permissionStatus = permissionStatus,
+                  onCallContact = viewModel::initiateCall,
+                  onOpenCallStats = {
+                    navController.navigate(ROUTE_CALL_STATS) { launchSingleTop = true }
+                  },
+                  onRequestCallLogPermission = {
+                    permissionLauncher.launch(allDialerPermissions)
+                  },
                 )
               }
 
@@ -1111,7 +1130,11 @@ fun ADailerAppRoot(
                   googleAccounts = googleAccounts,
                   speedDials = speedDials,
                   blockedNumbers = blockedNumbers,
-                  onBack = { navController.popBackStack() },
+                  onBack = { navigateToTab(ROUTE_FAVORITES) },
+                  showBackButton = false,
+                  onOpenSpeedDial = {
+                    navController.navigate(ROUTE_SPEED_DIAL) { launchSingleTop = true }
+                  },
                   onRequestDefaultDialer = requestDefaultDialer,
                   onToggleGoogleAccount = viewModel::toggleGoogleAccount,
                   onSelectAllGoogleAccounts = viewModel::selectAllGoogleAccounts,

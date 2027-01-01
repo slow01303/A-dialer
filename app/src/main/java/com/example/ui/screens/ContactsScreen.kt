@@ -436,7 +436,7 @@ fun ContactsScreen(
           }
           isRefreshError -> {
             val errMsg =
-              (refreshState as? LoadState.Error)?.error?.message
+              (refreshState as LoadState.Error).error.message
                 ?: loadingSummary.errorMessage
                 ?: "Unable to load contacts."
             Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -521,7 +521,7 @@ fun ContactsScreen(
                   Column(modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
                     if (showMostUsedHeader) {
                       ContactsSectionHeader(
-                        title = "Most Used",
+                        title = "Recents",
                         isMostUsed = true,
                         modifier = Modifier.testTag("contacts_section_most_used"),
                       )
@@ -604,7 +604,7 @@ fun ContactsScreen(
                   Column(modifier = Modifier.animateItem(fadeInSpec = null, fadeOutSpec = null)) {
                     if (showMostUsedHeader) {
                       ContactsSectionHeader(
-                        title = "Most Used",
+                        title = "Recents",
                         isMostUsed = true,
                         modifier = Modifier.testTag("contacts_section_most_used"),
                       )
@@ -955,13 +955,15 @@ fun ContactsScreen(
             val summary =
               buildString {
                 if (meta?.isEmergency == true) append("Emergency Contact")
-                if (!meta?.birthday.isNullOrBlank()) {
+                val birthday = meta?.birthday
+                if (!birthday.isNullOrBlank()) {
                   if (isNotEmpty()) append(" • ")
-                  append("Birthday: ${meta?.birthday}")
+                  append("Birthday: $birthday")
                 }
-                if (!meta?.note.isNullOrBlank()) {
+                val note = meta?.note
+                if (!note.isNullOrBlank()) {
                   if (isNotEmpty()) append(" • ")
-                  append(meta?.note)
+                  append(note)
                 }
               }
             if (summary.isNotBlank()) Text(summary, maxLines = 1, overflow = TextOverflow.Ellipsis)

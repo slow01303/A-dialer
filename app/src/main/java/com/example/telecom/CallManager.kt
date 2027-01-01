@@ -1,6 +1,9 @@
 package com.example.telecom
 
+import android.Manifest
+import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.OutcomeReceiver
@@ -9,8 +12,10 @@ import android.provider.ContactsContract
 import android.telecom.Call
 import android.telecom.CallAudioState
 import android.telecom.CallEndpoint
+import android.telecom.TelecomManager
 import android.telecom.VideoProfile
 import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import com.example.data.local.ADailerDatabase
 import com.example.data.local.DialerPreferences
 import com.example.data.local.DialerPreferencesRepository
@@ -52,6 +57,7 @@ data class ActiveCallUiState(
   val isPrivateCaller: Boolean = false,
   val isKnownContact: Boolean = false,
   val callDirection: String = "INCOMING",
+  val isRingerSilenced: Boolean = false,
 )
 
 object CallManager {
@@ -62,6 +68,7 @@ object CallManager {
   private val callDirections = mutableMapOf<Int, String>()
   private val knownContactCalls = mutableMapOf<Int, Boolean>()
   private val autoRecordedCalls = mutableSetOf<Int>()
+  private val silencedCallIds = mutableSetOf<Int>()
   private var primaryCall: Call? = null
   private var availableEndpoints: List<CallEndpoint> = emptyList()
   private var currentEndpoint: CallEndpoint? = null
@@ -113,7 +120,7 @@ object CallManager {
 
   fun detachService() {
     val appCtx = inCallService?.applicationContext
-    alertController?.stopAlert()
+    alertController?.release()
     alertController = null
     inCallService = null
     _isServiceBound.value = false
@@ -122,6 +129,7 @@ object CallManager {
     callDirections.clear()
     knownContactCalls.clear()
     autoRecordedCalls.clear()
+    silencedCallIds.clear()
     primaryCall = null
     _callState.value = null
     if (appCtx != null) {
@@ -134,19 +142,60 @@ object CallManager {
   fun isCallTrackedAndRinging(call: Call): Boolean =
     trackedCalls.contains(call) && getCompatCallState(call) == Call.STATE_RINGING
 
+  fun hasRingingCall(): Boolean =
+    hasAnyRingingCall() || _callState.value?.state == CallLifecycleState.RINGING
+
+  /**
+   * Immediately silences ringing, vibration, and flash alert ONLY for the current incoming call(s),
+   * without changing the phone's ring volume or affecting future calls.
+   */
+  @SuppressLint("MissingPermission")
+  fun silenceIncomingCall(): Boolean {
+    val ringingCalls = trackedCalls.filter { getCompatCallState(it) == Call.STATE_RINGING }
+    val isUiRinging = _callState.value?.state == CallLifecycleState.RINGING
+    if (ringingCalls.isEmpty() && !isUiRinging) return false
+
+    ringingCalls.forEach { call ->
+      val token = System.identityHashCode(call)
+      silencedCallIds.add(token)
+      alertController?.silenceCall(token.toString())
+    }
+    if (ringingCalls.isEmpty()) {
+      alertController?.silenceCall(null)
+    }
+
+    // Also ask Android Telecom to silence any system-managed ringer for this call only.
+    val appCtx = inCallService?.applicationContext
+    if (appCtx != null) {
+      runCatching {
+        val tm = appCtx.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
+        tm?.silenceRinger()
+      }
+    }
+
+    _callState.value = _callState.value?.copy(isRingerSilenced = true)
+    _callState.value?.let { uiState ->
+      if (appCtx != null) {
+        CallNotificationManager.showOrUpdateCallNotification(appCtx, uiState)
+      }
+    }
+    return true
+  }
+
   fun startIncomingAlertIfStillRinging(
     call: Call,
     prefs: DialerPreferences,
     callerContext: CallerAlertContext,
   ) {
     if (!isCallTrackedAndRinging(call)) return
+    val token = System.identityHashCode(call)
+    if (token in silencedCallIds) return
     val hasOngoing =
       trackedCalls.any { other ->
         other != call && getCompatCallState(other) !in setOf(Call.STATE_RINGING, Call.STATE_DISCONNECTED, Call.STATE_DISCONNECTING)
       }
-    val callToken = System.identityHashCode(call).toString()
     alertController?.startIncomingAlert(
-      callToken = callToken,
+      callToken = token.toString(),
       prefs = prefs,
       callerContext = callerContext,
       hasOngoingNonRingingCall = hasOngoing,
@@ -223,6 +272,7 @@ object CallManager {
         isPrivateCaller = isPrivate,
         isKnownContact = isKnownContact,
         callDirection = direction,
+        isRingerSilenced = token in silencedCallIds,
       )
 
     if (mappedState == CallLifecycleState.ACTIVE) {
@@ -236,8 +286,10 @@ object CallManager {
     callDirections.remove(token)
     knownContactCalls.remove(token)
     autoRecordedCalls.remove(token)
+    silencedCallIds.remove(token)
     runCatching { call.unregisterCallback(callCallback) }
     trackedCalls.remove(call)
+    alertController?.stopAlert(token.toString())
     if (!hasAnyRingingCall()) {
       alertController?.stopAlert()
     }
@@ -500,6 +552,7 @@ object CallManager {
         activeCallCount = trackedCalls.size,
         isKnownContact = knownContactCalls[token] ?: current.isKnownContact,
         callDirection = callDirections[token] ?: current.callDirection,
+        isRingerSilenced = token in silencedCallIds,
       )
   }
 
@@ -535,6 +588,12 @@ object CallManager {
 
   private fun lookupCallerInfo(context: Context, number: String): Pair<String?, String?> {
     if (number.isBlank()) return null to null
+    if (
+      ContextCompat.checkSelfPermission(context, Manifest.permission.READ_CONTACTS) !=
+        PackageManager.PERMISSION_GRANTED
+    ) {
+      return null to null
+    }
     return try {
       val uri =
         Uri.withAppendedPath(ContactsContract.PhoneLookup.CONTENT_FILTER_URI, Uri.encode(number))

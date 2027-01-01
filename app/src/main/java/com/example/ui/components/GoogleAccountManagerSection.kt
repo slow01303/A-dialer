@@ -141,7 +141,7 @@ fun GoogleAccountManagerSection(
 
       Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         googleAccounts.forEach { account ->
-          val isSelected = account.name in selectedAccounts
+          val isSelected = selectedAccounts.any { it.equals(account.name, ignoreCase = true) }
           Surface(
             modifier =
               Modifier.fillMaxWidth()

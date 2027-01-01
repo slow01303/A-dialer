@@ -95,7 +95,7 @@ private data class UsageSnapshot(
 
 private class MutableStubAccumulator(
   val id: String,
-  val displayName: String,
+  var displayName: String,
   var usageCount: Int = 0,
   var lastUsedMillis: Long = 0L,
   var seenFirstKey: String? = null,
@@ -194,12 +194,12 @@ class ContactsPaginationRepository(private val context: Context) {
     }
 
   init {
-    registerContactsObserver()
+    ensureContactsObserverRegistered()
     ensureCallLogObserverRegistered()
   }
 
-  private fun registerContactsObserver() {
-    if (observerRegistered) return
+  fun ensureContactsObserverRegistered() {
+    if (observerRegistered || !hasReadContactsPermission()) return
     runCatching {
       context.contentResolver.registerContentObserver(
         ContactsContract.Contacts.CONTENT_URI,
@@ -349,6 +349,7 @@ class ContactsPaginationRepository(private val context: Context) {
   ): Pair<List<IndexedContactStub>, Boolean> =
     withContext(Dispatchers.IO) {
       if (!hasReadContactsPermission()) return@withContext emptyList<IndexedContactStub>() to false
+      ensureContactsObserverRegistered()
       if (
         accountScope.sourceFilter == ContactSourceFilter.SELECTED_GOOGLE_ACCOUNTS &&
           accountScope.normalizedAccounts.isEmpty()
@@ -375,8 +376,7 @@ class ContactsPaginationRepository(private val context: Context) {
           }
 
         if (matchingContactIds != null && matchingContactIds.isEmpty()) {
-          val emptyIdx = CachedAccountIndex(emptyList(), System.currentTimeMillis())
-          accountIndexCache.put(key, emptyIdx)
+          // Do not cache empty results so transient sync/permission timing never hides contacts.
           return@withLock emptyList<IndexedContactStub>() to false
         }
 
@@ -391,6 +391,7 @@ class ContactsPaginationRepository(private val context: Context) {
               ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
               ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY,
               ContactsContract.CommonDataKinds.Phone.NUMBER,
+              ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER,
             )
           } else {
             arrayOf(
@@ -399,6 +400,7 @@ class ContactsPaginationRepository(private val context: Context) {
             )
           }
 
+        var primaryQuerySucceeded = false
         try {
           context.contentResolver
             .query(
@@ -409,6 +411,7 @@ class ContactsPaginationRepository(private val context: Context) {
               "${ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY} ASC",
             )
             ?.use { cursor ->
+              primaryQuerySucceeded = true
               val idIdx =
                 cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
               val nameIdx =
@@ -416,6 +419,12 @@ class ContactsPaginationRepository(private val context: Context) {
               val numIdx =
                 if (isMostUsed) {
                   cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                } else {
+                  -1
+                }
+              val normNumIdx =
+                if (isMostUsed) {
+                  cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER)
                 } else {
                   -1
                 }
@@ -437,8 +446,12 @@ class ContactsPaginationRepository(private val context: Context) {
                       }
                     MutableStubAccumulator(id = cid, displayName = displayName)
                   }
-                if (isMostUsed && usageSnapshot != null && numIdx >= 0) {
-                  val rawNum = cursor.getString(numIdx)?.trim().orEmpty()
+                if (isMostUsed && usageSnapshot != null) {
+                  val rawNum =
+                    (if (numIdx >= 0) cursor.getString(numIdx)?.trim() else null)
+                      .takeIf { !it.isNullOrBlank() }
+                      ?: (if (normNumIdx >= 0) cursor.getString(normNumIdx)?.trim() else null)
+                      .orEmpty()
                   if (rawNum.isNotEmpty()) {
                     val norm = PhoneNumberUtilsEx.normalize(rawNum)
                     if (norm.isNotEmpty()) {
@@ -462,6 +475,107 @@ class ContactsPaginationRepository(private val context: Context) {
         } catch (ce: kotlinx.coroutines.CancellationException) {
           throw ce
         } catch (_: Throwable) {
+          // Continue to Data.CONTENT_URI recovery scan below.
+        }
+
+        // Recovery scan: some OEM ROMs hide mail/synced contacts from Phone.CONTENT_URI
+        // (e.g. via IN_VISIBLE_GROUP) while keeping them in ContactsContract.Data.CONTENT_URI.
+        try {
+          val recoverySelection = "${ContactsContract.Data.MIMETYPE} IN (?,?,?)"
+          val recoveryArgs =
+            arrayOf(
+              ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
+              GoogleAccountInfo.WHATSAPP_PROFILE_MIME,
+              GoogleAccountInfo.WHATSAPP_VOIP_CALL_MIME,
+            )
+          context.contentResolver
+            .query(
+              ContactsContract.Data.CONTENT_URI,
+              arrayOf(
+                ContactsContract.Data.CONTACT_ID,
+                ContactsContract.Data.DISPLAY_NAME_PRIMARY,
+                ContactsContract.Data.MIMETYPE,
+                ContactsContract.Data.DATA1,
+                ContactsContract.Data.DATA4,
+              ),
+              recoverySelection,
+              recoveryArgs,
+              null,
+            )
+            ?.use { cursor ->
+              primaryQuerySucceeded = true
+              val idIdx = cursor.getColumnIndex(ContactsContract.Data.CONTACT_ID)
+              val nameIdx = cursor.getColumnIndex(ContactsContract.Data.DISPLAY_NAME_PRIMARY)
+              val mimeIdx = cursor.getColumnIndex(ContactsContract.Data.MIMETYPE)
+              val d1Idx = cursor.getColumnIndex(ContactsContract.Data.DATA1)
+              val d4Idx = cursor.getColumnIndex(ContactsContract.Data.DATA4)
+              var rowCounter = 0
+              while (cursor.moveToNext()) {
+                if ((++rowCounter and 255) == 0) {
+                  coroutineContext.ensureActive()
+                }
+                val cid = if (idIdx >= 0) cursor.getString(idIdx) else null
+                if (cid.isNullOrBlank()) continue
+                if (matchingContactIds != null && cid !in matchingContactIds) continue
+                val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
+                val d1 = if (d1Idx >= 0) cursor.getString(d1Idx)?.trim().orEmpty() else ""
+                val d4 = if (d4Idx >= 0) cursor.getString(d4Idx)?.trim().orEmpty() else ""
+                val rawNum =
+                  when (mime) {
+                    ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE ->
+                      d1.ifBlank { d4 }
+                    GoogleAccountInfo.WHATSAPP_PROFILE_MIME,
+                    GoogleAccountInfo.WHATSAPP_VOIP_CALL_MIME ->
+                      GoogleAccountInfo.extractPhoneFromWhatsAppJid(d1).orEmpty()
+                    else -> ""
+                  }
+                if (rawNum.isEmpty()) continue
+                val displayName =
+                  if (nameIdx >= 0) {
+                    cursor.getString(nameIdx)?.takeIf { it.isNotBlank() } ?: "Unknown"
+                  } else {
+                    "Unknown"
+                  }
+                val existing = accumulators[cid]
+                val acc =
+                  if (existing != null) {
+                    if (existing.displayName == "Unknown" && displayName != "Unknown") {
+                      existing.displayName = displayName
+                    }
+                    existing
+                  } else {
+                    MutableStubAccumulator(id = cid, displayName = displayName).also {
+                      accumulators[cid] = it
+                    }
+                  }
+                if (isMostUsed && usageSnapshot != null) {
+                  val norm = PhoneNumberUtilsEx.normalize(rawNum)
+                  if (norm.isNotEmpty()) {
+                    val digits = norm.filter { it.isDigit() }
+                    val dedupKey =
+                      if (digits.length >= 7) digits.takeLast(minOf(10, digits.length)) else norm
+                    if (acc.markKeySeen(dedupKey)) {
+                      val (numCount, numLast) = usageSnapshot.metricsForNumber(norm)
+                      if (numCount > 0) {
+                        acc.usageCount += numCount
+                        if (numLast > acc.lastUsedMillis) {
+                          acc.lastUsedMillis = numLast
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+          throw ce
+        } catch (_: Throwable) {
+          if (!primaryQuerySucceeded) {
+            return@withLock emptyList<IndexedContactStub>() to false
+          }
+        }
+
+        if (!primaryQuerySucceeded && accumulators.isEmpty()) {
           return@withLock emptyList<IndexedContactStub>() to false
         }
 
@@ -528,7 +642,9 @@ class ContactsPaginationRepository(private val context: Context) {
                 }
           }
 
-        accountIndexCache.put(key, CachedAccountIndex(sorted, System.currentTimeMillis()))
+        if (sorted.isNotEmpty()) {
+          accountIndexCache.put(key, CachedAccountIndex(sorted, System.currentTimeMillis()))
+        }
         sorted to false
       }
     }
@@ -540,6 +656,7 @@ class ContactsPaginationRepository(private val context: Context) {
   @SuppressLint("MissingPermission")
   suspend fun syncCallLogUsageChanges() =
     withContext(Dispatchers.IO) {
+      ensureContactsObserverRegistered()
       ensureCallLogObserverRegistered()
       val cached = cachedUsageSnapshot ?: return@withContext
       if (!hasReadCallLogPermission()) return@withContext
@@ -686,14 +803,16 @@ class ContactsPaginationRepository(private val context: Context) {
           ContactsContract.RawContacts.CONTENT_URI,
           arrayOf(
             ContactsContract.RawContacts.CONTACT_ID,
+            ContactsContract.RawContacts.ACCOUNT_TYPE,
             ContactsContract.RawContacts.ACCOUNT_NAME,
           ),
-          "${ContactsContract.RawContacts.DELETED} = 0 AND ${ContactsContract.RawContacts.ACCOUNT_TYPE} = ?",
-          arrayOf(GoogleAccountInfo.GOOGLE_ACCOUNT_TYPE),
+          "${ContactsContract.RawContacts.DELETED} = 0",
+          null,
           null,
         )
         ?.use { cursor ->
           val cidIdx = cursor.getColumnIndex(ContactsContract.RawContacts.CONTACT_ID)
+          val typeIdx = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
           val acctIdx = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_NAME)
           var rowCounter = 0
           while (cursor.moveToNext()) {
@@ -701,10 +820,17 @@ class ContactsPaginationRepository(private val context: Context) {
               coroutineContext.ensureActive()
             }
             val cid = if (cidIdx >= 0) cursor.getString(cidIdx)?.trim().orEmpty() else ""
+            val acctType = if (typeIdx >= 0) cursor.getString(typeIdx)?.trim().orEmpty() else ""
             val acct =
               if (acctIdx >= 0) cursor.getString(acctIdx)?.trim()?.lowercase(Locale.US).orEmpty()
               else ""
-            if (cid.isNotEmpty() && acct in normalizedAccounts) {
+            if (cid.isEmpty() || acct !in normalizedAccounts) continue
+            val isGoogleOrMail =
+              GoogleAccountInfo.isGoogleOrMailAccountType(acctType) ||
+                (GoogleAccountInfo.isEmailLikeAccountName(acct) &&
+                  !acctType.contains("whatsapp", ignoreCase = true) &&
+                  !acctType.contains("telegram", ignoreCase = true))
+            if (isGoogleOrMail) {
               result.add(cid)
             }
           }
@@ -819,6 +945,7 @@ class ContactsPaginationRepository(private val context: Context) {
               arrayOf(
                 ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
                 ContactsContract.CommonDataKinds.Phone.NUMBER,
+                ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER,
               ),
               null,
               null,
@@ -828,12 +955,18 @@ class ContactsPaginationRepository(private val context: Context) {
               val cidIdx =
                 cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
               val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+              val normNumIdx =
+                cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER)
               var count = 0
               while (cursor.moveToNext()) {
                 if ((++count and 255) == 0) coroutineContext.ensureActive()
                 val cid = if (cidIdx >= 0) cursor.getString(cidIdx) else null
                 if (cid == null || cid !in allowedIds || cid in matchedIds) continue
-                val rawNum = if (numIdx >= 0) cursor.getString(numIdx).orEmpty() else ""
+                val rawNum =
+                  (if (numIdx >= 0) cursor.getString(numIdx)?.trim() else null)
+                    .takeIf { !it.isNullOrBlank() }
+                    ?: (if (normNumIdx >= 0) cursor.getString(normNumIdx)?.trim() else null)
+                    .orEmpty()
                 if (rawNum.isEmpty()) continue
                 val normNum = PhoneNumberUtilsEx.normalize(rawNum)
                 val digitNum = normNum.filter { it.isDigit() }
@@ -934,8 +1067,8 @@ class ContactsPaginationRepository(private val context: Context) {
             }
         }
 
-        // Query 2: Data table (Phone numbers, StructuredName, Email, Organization)
-        val mimePlaceholders = "?,?,?,?"
+        // Query 2: Data table (Phone, StructuredName, Email, Organization, WhatsApp JID fallback)
+        val mimePlaceholders = "?,?,?,?,?,?"
         val dataArgs =
           args +
             arrayOf(
@@ -943,9 +1076,11 @@ class ContactsPaginationRepository(private val context: Context) {
               ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE,
               ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE,
               ContactsContract.CommonDataKinds.Organization.CONTENT_ITEM_TYPE,
+              GoogleAccountInfo.WHATSAPP_PROFILE_MIME,
+              GoogleAccountInfo.WHATSAPP_VOIP_CALL_MIME,
             )
+        val whatsAppFallbackNumbers = mutableMapOf<String, MutableList<PhoneNumberEntry>>()
 
-        var dataReturnedPhones = false
         runCatching {
           context.contentResolver
             .query(
@@ -956,6 +1091,7 @@ class ContactsPaginationRepository(private val context: Context) {
                 ContactsContract.Data.DATA1,
                 ContactsContract.Data.DATA2,
                 ContactsContract.Data.DATA3,
+                ContactsContract.Data.DATA4,
               ),
               "${ContactsContract.Data.CONTACT_ID} IN ($placeholders) AND ${ContactsContract.Data.MIMETYPE} IN ($mimePlaceholders)",
               dataArgs,
@@ -967,18 +1103,20 @@ class ContactsPaginationRepository(private val context: Context) {
               val d1Idx = cursor.getColumnIndex(ContactsContract.Data.DATA1)
               val d2Idx = cursor.getColumnIndex(ContactsContract.Data.DATA2)
               val d3Idx = cursor.getColumnIndex(ContactsContract.Data.DATA3)
+              val d4Idx = cursor.getColumnIndex(ContactsContract.Data.DATA4)
 
               while (cursor.moveToNext()) {
                 val cid = if (cidIdx >= 0) cursor.getString(cidIdx) else null
                 val b = cid?.let { builders[it] } ?: continue
                 val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
                 val data1 = if (d1Idx >= 0) cursor.getString(d1Idx)?.trim().orEmpty() else ""
+                val data4 = if (d4Idx >= 0) cursor.getString(d4Idx)?.trim().orEmpty() else ""
 
                 when (mime) {
                   ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE -> {
-                    if (data1.isNotEmpty()) {
-                      dataReturnedPhones = true
-                      val norm = PhoneNumberUtilsEx.normalize(data1)
+                    val rawNumber = data1.ifBlank { data4 }
+                    if (rawNumber.isNotEmpty()) {
+                      val norm = PhoneNumberUtilsEx.normalize(rawNumber)
                       if (b.numbers.none { it.normalizedNumber == norm }) {
                         val phoneType =
                           if (d2Idx >= 0) cursor.getInt(d2Idx)
@@ -991,7 +1129,18 @@ class ContactsPaginationRepository(private val context: Context) {
                               customLabel,
                             )
                             .toString()
-                        b.numbers.add(PhoneNumberEntry(data1, norm, label))
+                        b.numbers.add(PhoneNumberEntry(rawNumber, norm, label))
+                      }
+                    }
+                  }
+                  GoogleAccountInfo.WHATSAPP_PROFILE_MIME,
+                  GoogleAccountInfo.WHATSAPP_VOIP_CALL_MIME -> {
+                    val extracted = GoogleAccountInfo.extractPhoneFromWhatsAppJid(data1)
+                    if (!extracted.isNullOrBlank()) {
+                      val norm = PhoneNumberUtilsEx.normalize(extracted)
+                      val list = whatsAppFallbackNumbers.getOrPut(cid) { mutableListOf() }
+                      if (list.none { it.normalizedNumber == norm }) {
+                        list.add(PhoneNumberEntry(extracted, norm, "Mobile"))
                       }
                     }
                   }
@@ -1015,8 +1164,12 @@ class ContactsPaginationRepository(private val context: Context) {
             }
         }
 
-        // Fallback if a custom/test ContentProvider only serves Phone.CONTENT_URI without Data.CONTENT_URI
-        if (!dataReturnedPhones) {
+        // Per-contact fallback: query Phone.CONTENT_URI specifically for any contact in this chunk
+        // that did not receive a phone number from Data.CONTENT_URI.
+        val missingPhoneIds = chunk.filter { builders[it]?.numbers.isNullOrEmpty() }
+        if (missingPhoneIds.isNotEmpty()) {
+          val missingPlaceholders = missingPhoneIds.joinToString(",") { "?" }
+          val missingArgs = missingPhoneIds.toTypedArray()
           runCatching {
             context.contentResolver
               .query(
@@ -1026,14 +1179,15 @@ class ContactsPaginationRepository(private val context: Context) {
                   ContactsContract.CommonDataKinds.Phone.LOOKUP_KEY,
                   ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY,
                   ContactsContract.CommonDataKinds.Phone.NUMBER,
+                  ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER,
                   ContactsContract.CommonDataKinds.Phone.TYPE,
                   ContactsContract.CommonDataKinds.Phone.LABEL,
                   ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI,
                   ContactsContract.CommonDataKinds.Phone.STARRED,
                   ContactsContract.CommonDataKinds.Phone.CUSTOM_RINGTONE,
                 ),
-                "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} IN ($placeholders)",
-                args,
+                "${ContactsContract.CommonDataKinds.Phone.CONTACT_ID} IN ($missingPlaceholders)",
+                missingArgs,
                 null,
               )
               ?.use { cursor ->
@@ -1046,6 +1200,8 @@ class ContactsPaginationRepository(private val context: Context) {
                     ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME_PRIMARY
                   )
                 val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+                val normNumIdx =
+                  cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER)
                 val typeIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.TYPE)
                 val labelIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.LABEL)
                 val photoIdx =
@@ -1077,7 +1233,11 @@ class ContactsPaginationRepository(private val context: Context) {
                   if (ringIdx >= 0 && b.customRingtoneUri == null) {
                     b.customRingtoneUri = cursor.getString(ringIdx)?.takeIf { it.isNotBlank() }
                   }
-                  val rawNumber = if (numIdx >= 0) cursor.getString(numIdx)?.trim().orEmpty() else ""
+                  val rawNumber =
+                    (if (numIdx >= 0) cursor.getString(numIdx)?.trim() else null)
+                      .takeIf { !it.isNullOrBlank() }
+                      ?: (if (normNumIdx >= 0) cursor.getString(normNumIdx)?.trim() else null)
+                      .orEmpty()
                   if (rawNumber.isNotEmpty()) {
                     val norm = PhoneNumberUtilsEx.normalize(rawNumber)
                     if (b.numbers.none { it.normalizedNumber == norm }) {
@@ -1097,6 +1257,17 @@ class ContactsPaginationRepository(private val context: Context) {
                   }
                 }
               }
+          }
+        }
+
+        // Apply WhatsApp JID numbers only for contacts that still lack any regular Phone row.
+        for (cid in missingPhoneIds) {
+          val b = builders[cid] ?: continue
+          if (b.numbers.isEmpty()) {
+            val fallbackList = whatsAppFallbackNumbers[cid]
+            if (!fallbackList.isNullOrEmpty()) {
+              b.numbers.addAll(fallbackList)
+            }
           }
         }
 
@@ -1125,7 +1296,12 @@ class ContactsPaginationRepository(private val context: Context) {
                 val acctName = if (nameIdx >= 0) cursor.getString(nameIdx)?.trim().orEmpty() else ""
                 if (acctName.isNotEmpty()) {
                   b.allAccounts.add(acctName)
-                  if (type == GoogleAccountInfo.GOOGLE_ACCOUNT_TYPE) {
+                  val isGoogleOrMail =
+                    GoogleAccountInfo.isGoogleOrMailAccountType(type) ||
+                      (GoogleAccountInfo.isEmailLikeAccountName(acctName) &&
+                        !type.contains("whatsapp", ignoreCase = true) &&
+                        !type.contains("telegram", ignoreCase = true))
+                  if (isGoogleOrMail) {
                     b.googleAccounts.add(acctName)
                   }
                 }
@@ -1314,7 +1490,7 @@ class ContactsPaginationRepository(private val context: Context) {
 
         val (accountStubs, _) = getOrBuildAccountIndex(accountScope)
         if (accountStubs.isEmpty()) {
-          t9IndexCache.put(key, emptyList())
+          // Do not cache empty T9 indexes permanently.
           return@withLock emptyList()
         }
 
@@ -1332,6 +1508,7 @@ class ContactsPaginationRepository(private val context: Context) {
               arrayOf(
                 ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
                 ContactsContract.CommonDataKinds.Phone.NUMBER,
+                ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER,
                 ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI,
                 ContactsContract.CommonDataKinds.Phone.STARRED,
               ),
@@ -1343,6 +1520,8 @@ class ContactsPaginationRepository(private val context: Context) {
               val idIdx =
                 cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.CONTACT_ID)
               val numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER)
+              val normNumIdx =
+                cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NORMALIZED_NUMBER)
               val photoIdx =
                 cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.PHOTO_THUMBNAIL_URI)
               val starIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.STARRED)
@@ -1351,7 +1530,11 @@ class ContactsPaginationRepository(private val context: Context) {
                 if ((++count and 255) == 0) coroutineContext.ensureActive()
                 val cid = if (idIdx >= 0) cursor.getString(idIdx) else null
                 if (cid == null || cid !in allowedIds) continue
-                val rawNum = if (numIdx >= 0) cursor.getString(numIdx)?.trim().orEmpty() else ""
+                val rawNum =
+                  (if (numIdx >= 0) cursor.getString(numIdx)?.trim() else null)
+                    .takeIf { !it.isNullOrBlank() }
+                    ?: (if (normNumIdx >= 0) cursor.getString(normNumIdx)?.trim() else null)
+                    .orEmpty()
                 if (rawNum.isEmpty()) continue
                 val norm = PhoneNumberUtilsEx.normalize(rawNum)
                 val digits = norm.filter { it.isDigit() }
@@ -1370,7 +1553,79 @@ class ContactsPaginationRepository(private val context: Context) {
         } catch (ce: kotlinx.coroutines.CancellationException) {
           throw ce
         } catch (_: Throwable) {
-          return@withLock emptyList()
+          // Continue to recovery query for missing contacts below.
+        }
+
+        // Recover T9 phone entries for contacts hidden from Phone.CONTENT_URI (e.g. mail/WhatsApp).
+        val missingForT9 = allowedIds.filter { phonesById[it].isNullOrEmpty() }
+        if (missingForT9.isNotEmpty()) {
+          val waFallbacks = HashMap<String, MutableList<T9PhoneEntry>>()
+          for (chunk in missingForT9.chunked(90)) {
+            coroutineContext.ensureActive()
+            val placeholders = chunk.joinToString(",") { "?" }
+            val queryArgs =
+              chunk.toTypedArray() +
+                arrayOf(
+                  ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE,
+                  GoogleAccountInfo.WHATSAPP_PROFILE_MIME,
+                  GoogleAccountInfo.WHATSAPP_VOIP_CALL_MIME,
+                )
+            runCatching {
+              context.contentResolver
+                .query(
+                  ContactsContract.Data.CONTENT_URI,
+                  arrayOf(
+                    ContactsContract.Data.CONTACT_ID,
+                    ContactsContract.Data.MIMETYPE,
+                    ContactsContract.Data.DATA1,
+                    ContactsContract.Data.DATA4,
+                  ),
+                  "${ContactsContract.Data.CONTACT_ID} IN ($placeholders) AND ${ContactsContract.Data.MIMETYPE} IN (?,?,?)",
+                  queryArgs,
+                  null,
+                )
+                ?.use { cursor ->
+                  val idIdx = cursor.getColumnIndex(ContactsContract.Data.CONTACT_ID)
+                  val mimeIdx = cursor.getColumnIndex(ContactsContract.Data.MIMETYPE)
+                  val d1Idx = cursor.getColumnIndex(ContactsContract.Data.DATA1)
+                  val d4Idx = cursor.getColumnIndex(ContactsContract.Data.DATA4)
+                  while (cursor.moveToNext()) {
+                    val cid = if (idIdx >= 0) cursor.getString(idIdx) else null
+                    if (cid == null || cid !in allowedIds) continue
+                    val mime = if (mimeIdx >= 0) cursor.getString(mimeIdx) else null
+                    val d1 = if (d1Idx >= 0) cursor.getString(d1Idx)?.trim().orEmpty() else ""
+                    val d4 = if (d4Idx >= 0) cursor.getString(d4Idx)?.trim().orEmpty() else ""
+                    when (mime) {
+                      ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE -> {
+                        val rawNum = d1.ifBlank { d4 }
+                        if (rawNum.isEmpty()) continue
+                        val norm = PhoneNumberUtilsEx.normalize(rawNum)
+                        val digits = norm.filter { it.isDigit() }
+                        val list = phonesById.getOrPut(cid) { mutableListOf() }
+                        if (list.none { it.normalizedNumber == norm }) {
+                          list.add(T9PhoneEntry(rawNum, norm, digits))
+                        }
+                      }
+                      GoogleAccountInfo.WHATSAPP_PROFILE_MIME,
+                      GoogleAccountInfo.WHATSAPP_VOIP_CALL_MIME -> {
+                        val extracted = GoogleAccountInfo.extractPhoneFromWhatsAppJid(d1) ?: continue
+                        val norm = PhoneNumberUtilsEx.normalize(extracted)
+                        val digits = norm.filter { it.isDigit() }
+                        val list = waFallbacks.getOrPut(cid) { mutableListOf() }
+                        if (list.none { it.normalizedNumber == norm }) {
+                          list.add(T9PhoneEntry(extracted, norm, digits))
+                        }
+                      }
+                    }
+                  }
+                }
+            }
+          }
+          for ((cid, list) in waFallbacks) {
+            if (phonesById[cid].isNullOrEmpty()) {
+              phonesById[cid] = list
+            }
+          }
         }
 
         coroutineContext.ensureActive()
@@ -1402,7 +1657,9 @@ class ContactsPaginationRepository(private val context: Context) {
             )
           }
 
-        t9IndexCache.put(key, result)
+        if (result.isNotEmpty()) {
+          t9IndexCache.put(key, result)
+        }
         result
       }
     }

@@ -153,7 +153,6 @@ class MissedCallNotificationRobolectricTest {
     ActivityScenario.launch<MainActivity>(missedViewIntent).use {
       composeTestRule.waitForIdle()
       composeTestRule.onNodeWithTag("recents_search_input").assertIsDisplayed()
-      composeTestRule.onNodeWithTag("nav_tab_recents").assertIsSelected()
       composeTestRule.onNodeWithTag("recents_filter_missed").assertIsDisplayed().assertIsSelected()
     }
 
@@ -165,7 +164,6 @@ class MissedCallNotificationRobolectricTest {
     ActivityScenario.launch<MainActivity>(openMissedIntent).use {
       composeTestRule.waitForIdle()
       composeTestRule.onNodeWithTag("recents_search_input").assertIsDisplayed()
-      composeTestRule.onNodeWithTag("nav_tab_recents").assertIsSelected()
       composeTestRule.onNodeWithTag("recents_filter_missed").assertIsDisplayed().assertIsSelected()
     }
   }

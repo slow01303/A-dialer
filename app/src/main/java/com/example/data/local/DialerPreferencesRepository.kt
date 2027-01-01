@@ -223,13 +223,24 @@ class DialerPreferencesRepository(private val context: Context) {
       val currentKnown = prefs[Keys.KNOWN_GOOGLE_ACCOUNTS] ?: emptySet()
       val currentSelected = prefs[Keys.SELECTED_GOOGLE_ACCOUNTS] ?: emptySet()
       if (activeAccountsOnDevice.isEmpty()) return@edit
-      val prunedKnown = currentKnown.intersect(activeAccountsOnDevice)
-      val prunedSelected = currentSelected.intersect(activeAccountsOnDevice)
+      val normalizedActive =
+        activeAccountsOnDevice.map { it.trim().lowercase(java.util.Locale.US) }.toSet()
+      val prunedKnown =
+        currentKnown.filterTo(linkedSetOf()) {
+          it.trim().lowercase(java.util.Locale.US) in normalizedActive
+        }
+      val prunedSelected =
+        currentSelected.filterTo(linkedSetOf()) {
+          it.trim().lowercase(java.util.Locale.US) in normalizedActive
+        }
       if (prunedKnown != currentKnown) {
         prefs[Keys.KNOWN_GOOGLE_ACCOUNTS] = prunedKnown
       }
       if (prunedSelected != currentSelected) {
         prefs[Keys.SELECTED_GOOGLE_ACCOUNTS] = prunedSelected
+      }
+      if (currentSelected.isNotEmpty() && prunedSelected.isEmpty()) {
+        prefs[Keys.CONTACT_SOURCE_FILTER] = ContactSourceFilter.ALL_CONTACTS.name
       }
     }
   }

@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/adailer_icon_foreground_1796797328378"
+        android:drawable="@drawable/adailer_logo_v2_1798261003968"
         android:gravity="center" />
 </layer-list>

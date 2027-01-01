@@ -20,10 +20,13 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.CallMade
+import androidx.compose.material.icons.automirrored.rounded.CallReceived
 import androidx.compose.material.icons.rounded.Call
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.TableChart
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -49,6 +52,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -194,6 +198,11 @@ fun CallStatsScreen(
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.onPrimaryContainer,
                 )
+                Text(
+                  text = PhoneNumberUtilsEx.formatCallDuration(summary.todayDurationSeconds),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                )
               }
             }
             Surface(
@@ -215,6 +224,11 @@ fun CallStatsScreen(
                   text = "This Week",
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.onSecondaryContainer,
+                )
+                Text(
+                  text = PhoneNumberUtilsEx.formatCallDuration(summary.weekDurationSeconds),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f),
                 )
               }
             }
@@ -238,6 +252,11 @@ fun CallStatsScreen(
                   style = MaterialTheme.typography.labelSmall,
                   color = MaterialTheme.colorScheme.onTertiaryContainer,
                 )
+                Text(
+                  text = PhoneNumberUtilsEx.formatCallDuration(summary.monthDurationSeconds),
+                  style = MaterialTheme.typography.labelSmall,
+                  color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f),
+                )
               }
             }
           }
@@ -253,7 +272,7 @@ fun CallStatsScreen(
               modifier = Modifier.weight(1f),
             )
             StatMetricCard(
-              title = "Talk Time",
+              title = "Total Talk Time",
               value = PhoneNumberUtilsEx.formatCallDuration(summary.totalDurationSeconds),
               subtitle = "Avg ${PhoneNumberUtilsEx.formatCallDuration(summary.averageDurationSeconds)}",
               modifier = Modifier.weight(1f),
@@ -274,6 +293,217 @@ fun CallStatsScreen(
               subtitle = "${summary.peakCallingDayCount} calls",
               modifier = Modifier.weight(1f),
             )
+          }
+        }
+
+        // Detailed Talk Time Breakdown (Dialed vs Received)
+        item {
+          val totalDur = summary.totalDurationSeconds.coerceAtLeast(1L)
+          val dialedShare = summary.outgoingDurationSeconds.toFloat() / totalDur
+          val avgDialed =
+            if (summary.outgoingCalls > 0) summary.outgoingDurationSeconds / summary.outgoingCalls else 0L
+          val avgReceived =
+            if (summary.incomingCalls > 0) summary.incomingDurationSeconds / summary.incomingCalls else 0L
+          val totalCallsSafe = summary.totalCalls.coerceAtLeast(1)
+          val answerRate = ((summary.answeredCalls * 100f) / totalCallsSafe).toInt()
+          val missedRate = (((summary.missedCalls + summary.rejectedCalls) * 100f) / totalCallsSafe).toInt()
+
+          Card(
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            modifier = Modifier.testTag("call_stats_duration_breakdown_card"),
+          ) {
+            Column(
+              modifier = Modifier.fillMaxWidth().padding(16.dp),
+              verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+              ) {
+                Text(
+                  text = "Call Time Analysis",
+                  style = MaterialTheme.typography.titleMedium,
+                  fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                  text = "$answerRate% answered",
+                  style = MaterialTheme.typography.labelMedium,
+                  color = semantic.callGreen,
+                  fontWeight = FontWeight.SemiBold,
+                )
+              }
+
+              // Proportional Dialed vs Received bar
+              Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                LinearProgressIndicator(
+                  progress = { dialedShare.coerceIn(0f, 1f) },
+                  modifier = Modifier.fillMaxWidth().height(10.dp).clip(RoundedCornerShape(5.dp)),
+                  color = MaterialTheme.colorScheme.primary,
+                  trackColor = semantic.callGreen.copy(alpha = 0.75f),
+                )
+                Row(
+                  modifier = Modifier.fillMaxWidth(),
+                  horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                  Text(
+                    text = "Dialed ${(dialedShare * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                  )
+                  Text(
+                    text = "Received ${100 - (dialedShare * 100).toInt()}%",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = semantic.callGreen,
+                  )
+                }
+              }
+
+              // 2-column Dialed vs Received totals
+              Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+              ) {
+                Surface(
+                  shape = RoundedCornerShape(14.dp),
+                  color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                  ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                      Icon(
+                        Icons.AutoMirrored.Rounded.CallMade,
+                        contentDescription = "Dialed calls",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                      )
+                      Text(
+                        text = "Dialed Time",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                      )
+                    }
+                    Text(
+                      text = PhoneNumberUtilsEx.formatCallDuration(summary.outgoingDurationSeconds),
+                      style = MaterialTheme.typography.titleMedium,
+                      fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                      text = "${summary.outgoingCalls} calls • Avg ${PhoneNumberUtilsEx.formatCallDuration(avgDialed)}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                }
+                Surface(
+                  shape = RoundedCornerShape(14.dp),
+                  color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f),
+                  modifier = Modifier.weight(1f),
+                ) {
+                  Column(
+                    modifier = Modifier.padding(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                  ) {
+                    Row(
+                      verticalAlignment = Alignment.CenterVertically,
+                      horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                      Icon(
+                        Icons.AutoMirrored.Rounded.CallReceived,
+                        contentDescription = "Received calls",
+                        tint = semantic.callGreen,
+                        modifier = Modifier.size(16.dp),
+                      )
+                      Text(
+                        text = "Received Time",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = semantic.callGreen,
+                        fontWeight = FontWeight.SemiBold,
+                      )
+                    }
+                    Text(
+                      text = PhoneNumberUtilsEx.formatCallDuration(summary.incomingDurationSeconds),
+                      style = MaterialTheme.typography.titleMedium,
+                      fontWeight = FontWeight.Bold,
+                    )
+                    Text(
+                      text = "${summary.incomingCalls} calls • Avg ${PhoneNumberUtilsEx.formatCallDuration(avgReceived)}",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                  }
+                }
+              }
+
+              // Longest Dialed / Received highlights + Missed rate
+              if (summary.highestOutgoingCall != null || summary.highestIncomingCall != null) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.16f))
+                summary.highestOutgoingCall?.let { out ->
+                  Row(
+                    modifier =
+                      Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onCallContact(out.number, out.cachedName) }
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text(
+                      text = "Longest Dialed: ${out.cachedName ?: out.formattedNumber}",
+                      style = MaterialTheme.typography.bodySmall,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                      text = PhoneNumberUtilsEx.formatCallDuration(out.durationSeconds),
+                      style = MaterialTheme.typography.labelMedium,
+                      color = MaterialTheme.colorScheme.primary,
+                      fontWeight = FontWeight.SemiBold,
+                    )
+                  }
+                }
+                summary.highestIncomingCall?.let { inc ->
+                  Row(
+                    modifier =
+                      Modifier.fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onCallContact(inc.number, inc.cachedName) }
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                  ) {
+                    Text(
+                      text = "Longest Received: ${inc.cachedName ?: inc.formattedNumber}",
+                      style = MaterialTheme.typography.bodySmall,
+                      maxLines = 1,
+                      overflow = TextOverflow.Ellipsis,
+                      modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                      text = PhoneNumberUtilsEx.formatCallDuration(inc.durationSeconds),
+                      style = MaterialTheme.typography.labelMedium,
+                      color = semantic.callGreen,
+                      fontWeight = FontWeight.SemiBold,
+                    )
+                  }
+                }
+              }
+
+              Text(
+                text = "Answer rate $answerRate% • Missed/Declined rate $missedRate%",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+              )
+            }
           }
         }
 

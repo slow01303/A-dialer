@@ -49,9 +49,11 @@ class GoogleAccountManager(private val context: Context) {
         // Ignore unavailable AccountManager in headless/test environments
       }
 
-      // 2. Discover Google accounts from ContactsContract.RawContacts (ACCOUNT_TYPE = "com.google")
+      // 2. Discover Google & mail accounts from ContactsContract.RawContacts
       if (hasContactsPermission()) {
         val contactIdsByAccount = mutableMapOf<String, MutableSet<String>>()
+        val canonicalNameByLower = mutableMapOf<String, String>()
+        countsByAccount.keys.forEach { canonicalNameByLower[it.trim().lowercase()] = it }
         try {
           context.contentResolver
             .query(
@@ -61,22 +63,32 @@ class GoogleAccountManager(private val context: Context) {
                 ContactsContract.RawContacts.ACCOUNT_TYPE,
                 ContactsContract.RawContacts.CONTACT_ID,
               ),
-              "${ContactsContract.RawContacts.DELETED} = 0 AND ${ContactsContract.RawContacts.ACCOUNT_TYPE} = ?",
-              arrayOf(GoogleAccountInfo.GOOGLE_ACCOUNT_TYPE),
+              "${ContactsContract.RawContacts.DELETED} = 0",
+              null,
               null,
             )
             ?.use { cursor ->
               val nameIdx = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_NAME)
+              val typeIdx = cursor.getColumnIndex(ContactsContract.RawContacts.ACCOUNT_TYPE)
               val contactIdIdx = cursor.getColumnIndex(ContactsContract.RawContacts.CONTACT_ID)
               while (cursor.moveToNext()) {
                 val acctName = if (nameIdx >= 0) cursor.getString(nameIdx)?.trim().orEmpty() else ""
+                val acctType = if (typeIdx >= 0) cursor.getString(typeIdx)?.trim().orEmpty() else ""
                 val contactId =
                   if (contactIdIdx >= 0) cursor.getString(contactIdIdx)?.trim().orEmpty() else ""
-                if (acctName.isNotEmpty()) {
-                  val set = contactIdsByAccount.getOrPut(acctName) { mutableSetOf() }
-                  if (contactId.isNotEmpty()) {
-                    set.add(contactId)
-                  }
+                if (acctName.isEmpty()) continue
+                val isMailOrGoogle =
+                  GoogleAccountInfo.isGoogleOrMailAccountType(acctType) ||
+                    (acctType != "com.whatsapp" &&
+                      GoogleAccountInfo.isEmailLikeAccountName(acctName) &&
+                      !acctType.contains("whatsapp", ignoreCase = true) &&
+                      !acctType.contains("telegram", ignoreCase = true))
+                if (!isMailOrGoogle) continue
+                val lower = acctName.lowercase()
+                val canonical = canonicalNameByLower.getOrPut(lower) { acctName }
+                val set = contactIdsByAccount.getOrPut(canonical) { mutableSetOf() }
+                if (contactId.isNotEmpty()) {
+                  set.add(contactId)
                 }
               }
             }

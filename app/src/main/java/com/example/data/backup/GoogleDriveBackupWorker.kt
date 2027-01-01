@@ -167,7 +167,7 @@ class GoogleDriveBackupWorker(
 
     val notification =
       NotificationCompat.Builder(context, CHANNEL_ID_DRIVE_BACKUP)
-        .setSmallIcon(R.drawable.ic_launcher_foreground)
+        .setSmallIcon(R.drawable.ic_call_notification)
         .setContentTitle("Weekly Google Drive backup needs sign-in")
         .setContentText("Tap to reconnect Google Drive in Backup & Restore.")
         .setAutoCancel(true)
