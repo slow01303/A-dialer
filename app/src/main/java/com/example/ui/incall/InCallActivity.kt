@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
@@ -130,6 +131,7 @@ class InCallActivity : ComponentActivity() {
       )
     }
     enableEdgeToEdge()
+    volumeControlStream = AudioManager.STREAM_RING
 
     runCatching {
       ContextCompat.registerReceiver(
@@ -203,48 +205,79 @@ class InCallActivity : ComponentActivity() {
   }
 
   override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-    if (CallManager.hasRingingCall()) {
-      val keyCode = event.keyCode
-      val isSilenceTriggerKey =
-        keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
-          keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
-          keyCode == KeyEvent.KEYCODE_VOLUME_MUTE ||
-          keyCode == KeyEvent.KEYCODE_MUTE ||
-          keyCode == KeyEvent.KEYCODE_POWER ||
-          keyCode == KeyEvent.KEYCODE_CAMERA ||
-          keyCode == KeyEvent.KEYCODE_FOCUS ||
-          keyCode == KeyEvent.KEYCODE_BACK ||
-          keyCode == KeyEvent.KEYCODE_MENU ||
-          keyCode == KeyEvent.KEYCODE_HEADSETHOOK ||
-          keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
-          keyCode == KeyEvent.KEYCODE_APP_SWITCH ||
-          keyCode == KeyEvent.KEYCODE_CALL
-
-      if (isSilenceTriggerKey) {
-        if (event.action == KeyEvent.ACTION_DOWN) {
-          val alreadySilenced = CallManager.callState.value?.isRingerSilenced == true
-          if (!alreadySilenced) {
-            CallManager.silenceIncomingCall()
-            consumedSilenceKeyDown = keyCode
-            return true
-          }
-          // Even if already silenced, keep volume buttons from changing system ring volume during ringing
-          if (
-            keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
-              keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
-              keyCode == KeyEvent.KEYCODE_VOLUME_MUTE ||
-              keyCode == KeyEvent.KEYCODE_BACK
-          ) {
-            consumedSilenceKeyDown = keyCode
-            return true
-          }
-        } else if (event.action == KeyEvent.ACTION_UP && consumedSilenceKeyDown == keyCode) {
-          consumedSilenceKeyDown = null
-          return true
-        }
-      }
+    if (handleHardwareSilenceKey(event)) {
+      return true
     }
     return super.dispatchKeyEvent(event)
+  }
+
+  override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+    if (event != null && handleHardwareSilenceKey(event)) {
+      return true
+    }
+    return super.onKeyDown(keyCode, event)
+  }
+
+  private fun handleHardwareSilenceKey(event: KeyEvent): Boolean {
+    val isActivelyAlerting = CallManager.getAlertController()?.isAlerting == true
+    if (!CallManager.hasRingingCall() && !isActivelyAlerting) return false
+    val keyCode = event.keyCode
+    if (keyCode == KeyEvent.KEYCODE_UNKNOWN || keyCode == KeyEvent.KEYCODE_ENDCALL) {
+      return false
+    }
+
+    val isVolumeOrNavKey =
+      keyCode == KeyEvent.KEYCODE_VOLUME_DOWN ||
+        keyCode == KeyEvent.KEYCODE_VOLUME_UP ||
+        keyCode == KeyEvent.KEYCODE_VOLUME_MUTE ||
+        keyCode == KeyEvent.KEYCODE_MUTE ||
+        keyCode == KeyEvent.KEYCODE_POWER ||
+        keyCode == KeyEvent.KEYCODE_SLEEP ||
+        keyCode == KeyEvent.KEYCODE_WAKEUP ||
+        keyCode == KeyEvent.KEYCODE_BACK ||
+        keyCode == KeyEvent.KEYCODE_MENU ||
+        keyCode == KeyEvent.KEYCODE_CAMERA ||
+        keyCode == KeyEvent.KEYCODE_FOCUS ||
+        keyCode == KeyEvent.KEYCODE_HEADSETHOOK ||
+        keyCode == KeyEvent.KEYCODE_MEDIA_PLAY ||
+        keyCode == KeyEvent.KEYCODE_MEDIA_PAUSE ||
+        keyCode == KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE ||
+        keyCode == KeyEvent.KEYCODE_MEDIA_STOP ||
+        keyCode == KeyEvent.KEYCODE_MEDIA_NEXT ||
+        keyCode == KeyEvent.KEYCODE_MEDIA_PREVIOUS ||
+        keyCode == KeyEvent.KEYCODE_APP_SWITCH ||
+        keyCode == KeyEvent.KEYCODE_ASSIST ||
+        keyCode == KeyEvent.KEYCODE_VOICE_ASSIST ||
+        keyCode == KeyEvent.KEYCODE_CALL
+
+    val alreadySilenced =
+      CallManager.callState.value?.isRingerSilenced == true && !isActivelyAlerting
+
+    if (event.action == KeyEvent.ACTION_DOWN) {
+      if (!alreadySilenced && event.repeatCount == 0) {
+        CallManager.silenceIncomingCall()
+        consumedSilenceKeyDown = keyCode
+        return true
+      }
+      // Keep volume/navigation keys from adjusting system volume or closing the call screen.
+      if (isVolumeOrNavKey) {
+        consumedSilenceKeyDown = keyCode
+        return true
+      }
+    } else if (event.action == KeyEvent.ACTION_UP) {
+      if (consumedSilenceKeyDown == keyCode) {
+        consumedSilenceKeyDown = null
+        return true
+      }
+      if (!alreadySilenced) {
+        CallManager.silenceIncomingCall()
+        return true
+      }
+      if (isVolumeOrNavKey) {
+        return true
+      }
+    }
+    return false
   }
 
   override fun onDestroy() {

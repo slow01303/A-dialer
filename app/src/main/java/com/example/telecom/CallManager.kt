@@ -65,10 +65,19 @@ object CallManager {
   private var inCallService: ADailerInCallService? = null
   private var alertController: IncomingCallAlertController? = null
   private val trackedCalls = mutableListOf<Call>()
+  private data class CallCallerIdentity(
+    val displayName: String,
+    val number: String,
+    val photoUri: String?,
+    val isPrivate: Boolean,
+  )
+
   private val callDirections = mutableMapOf<Int, String>()
+  private val callIdentities = mutableMapOf<Int, CallCallerIdentity>()
   private val knownContactCalls = mutableMapOf<Int, Boolean>()
   private val autoRecordedCalls = mutableSetOf<Int>()
   private val silencedCallIds = mutableSetOf<Int>()
+  private val pendingRingingCallIds = mutableSetOf<Int>()
   private var primaryCall: Call? = null
   private var availableEndpoints: List<CallEndpoint> = emptyList()
   private var currentEndpoint: CallEndpoint? = null
@@ -114,7 +123,10 @@ object CallManager {
 
   fun attachService(service: ADailerInCallService) {
     inCallService = service
-    alertController = IncomingCallAlertController(service.applicationContext)
+    alertController =
+      IncomingCallAlertController(service.applicationContext) {
+        silenceIncomingCall(notifyTelecom = true)
+      }
     _isServiceBound.value = true
   }
 
@@ -127,9 +139,11 @@ object CallManager {
     trackedCalls.forEach { runCatching { it.unregisterCallback(callCallback) } }
     trackedCalls.clear()
     callDirections.clear()
+    callIdentities.clear()
     knownContactCalls.clear()
     autoRecordedCalls.clear()
     silencedCallIds.clear()
+    pendingRingingCallIds.clear()
     primaryCall = null
     _callState.value = null
     if (appCtx != null) {
@@ -139,44 +153,66 @@ object CallManager {
 
   fun getAlertController(): IncomingCallAlertController? = alertController
 
+  fun registerPendingIncomingCall(call: Call) {
+    if (getCompatCallState(call) == Call.STATE_RINGING) {
+      pendingRingingCallIds.add(System.identityHashCode(call))
+    }
+  }
+
+  fun clearPendingIncomingCall(call: Call) {
+    pendingRingingCallIds.remove(System.identityHashCode(call))
+  }
+
   fun isCallTrackedAndRinging(call: Call): Boolean =
     trackedCalls.contains(call) && getCompatCallState(call) == Call.STATE_RINGING
 
   fun hasRingingCall(): Boolean =
-    hasAnyRingingCall() || _callState.value?.state == CallLifecycleState.RINGING
+    hasAnyRingingCall() ||
+      pendingRingingCallIds.isNotEmpty() ||
+      _callState.value?.state == CallLifecycleState.RINGING
 
   /**
    * Immediately silences ringing, vibration, and flash alert ONLY for the current incoming call(s),
    * without changing the phone's ring volume or affecting future calls.
    */
   @SuppressLint("MissingPermission")
-  fun silenceIncomingCall(): Boolean {
+  fun silenceIncomingCall(notifyTelecom: Boolean = true): Boolean {
     val ringingCalls = trackedCalls.filter { getCompatCallState(it) == Call.STATE_RINGING }
+    val hasPendingRinging = pendingRingingCallIds.isNotEmpty()
     val isUiRinging = _callState.value?.state == CallLifecycleState.RINGING
-    if (ringingCalls.isEmpty() && !isUiRinging) return false
+    val isActivelyAlerting = alertController?.isAlerting == true
+    if (ringingCalls.isEmpty() && !hasPendingRinging && !isUiRinging && !isActivelyAlerting) {
+      return false
+    }
+
+    val wasAlreadySilenced = _callState.value?.isRingerSilenced == true && !isActivelyAlerting
 
     ringingCalls.forEach { call ->
       val token = System.identityHashCode(call)
       silencedCallIds.add(token)
       alertController?.silenceCall(token.toString())
     }
-    if (ringingCalls.isEmpty()) {
-      alertController?.silenceCall(null)
+    pendingRingingCallIds.forEach { token ->
+      silencedCallIds.add(token)
+      alertController?.silenceCall(token.toString())
     }
+    // Always silence the active alert controller token too, in case Telecom state already shifted.
+    alertController?.silenceCall(null)
 
-    // Also ask Android Telecom to silence any system-managed ringer for this call only.
     val appCtx = inCallService?.applicationContext
-    if (appCtx != null) {
+    if (notifyTelecom && appCtx != null && !wasAlreadySilenced) {
+      // Also ask Android Telecom to silence any system-managed ringer for this call only.
       runCatching {
         val tm = appCtx.getSystemService(Context.TELECOM_SERVICE) as? TelecomManager
         tm?.silenceRinger()
       }
     }
 
-    _callState.value = _callState.value?.copy(isRingerSilenced = true)
-    _callState.value?.let { uiState ->
+    val updatedState = _callState.value?.copy(isRingerSilenced = true)
+    if (updatedState != null && (!wasAlreadySilenced || _callState.value != updatedState)) {
+      _callState.value = updatedState
       if (appCtx != null) {
-        CallNotificationManager.showOrUpdateCallNotification(appCtx, uiState)
+        CallNotificationManager.showOrUpdateCallNotification(appCtx, updatedState)
       }
     }
     return true
@@ -211,6 +247,12 @@ object CallManager {
         getCompatCallState(other) in setOf(Call.STATE_ACTIVE, Call.STATE_HOLDING)
     }
 
+  fun hasOtherLiveCall(excluding: Call?): Boolean =
+    trackedCalls.any { other ->
+      other != excluding &&
+        getCompatCallState(other) !in setOf(Call.STATE_DISCONNECTED, Call.STATE_DISCONNECTING)
+    }
+
   suspend fun onCallAdded(call: Call, context: Context) {
     if (!trackedCalls.contains(call)) {
       trackedCalls.add(call)
@@ -219,6 +261,7 @@ object CallManager {
     primaryCall = call
 
     val token = System.identityHashCode(call)
+    pendingRingingCallIds.remove(token)
     val initialCompatState = getCompatCallState(call)
     val direction = if (initialCompatState == Call.STATE_RINGING) "INCOMING" else "OUTGOING"
     callDirections[token] = direction
@@ -249,6 +292,16 @@ object CallManager {
     val connectedAt =
       if (mappedState == CallLifecycleState.ACTIVE) SystemClock.elapsedRealtime() else null
 
+    val callerNumber = if (isPrivate) "" else rawNumber
+    val callerPhotoUri = if (isPrivate) null else contactMatch.second
+    callIdentities[token] =
+      CallCallerIdentity(
+        displayName = displayName,
+        number = callerNumber,
+        photoUri = callerPhotoUri,
+        isPrivate = isPrivate,
+      )
+
     val capabilities = call.details?.callCapabilities ?: 0
     val canHold = (capabilities and Call.Details.CAPABILITY_HOLD) != 0
 
@@ -256,8 +309,8 @@ object CallManager {
     _callState.value =
       ActiveCallUiState(
         callerName = displayName,
-        callerNumber = if (isPrivate) "" else rawNumber,
-        callerPhotoUri = if (isPrivate) null else contactMatch.second,
+        callerNumber = callerNumber,
+        callerPhotoUri = callerPhotoUri,
         state = mappedState,
         connectedAtElapsedRealtime = connectedAt,
         isMuted = existing?.isMuted ?: false,
@@ -284,9 +337,11 @@ object CallManager {
     val appCtx = inCallService?.applicationContext
     val token = System.identityHashCode(call)
     callDirections.remove(token)
+    callIdentities.remove(token)
     knownContactCalls.remove(token)
     autoRecordedCalls.remove(token)
     silencedCallIds.remove(token)
+    pendingRingingCallIds.remove(token)
     runCatching { call.unregisterCallback(callCallback) }
     trackedCalls.remove(call)
     alertController?.stopAlert(token.toString())
@@ -297,7 +352,10 @@ object CallManager {
       CallRecorderManager.stopRecordingAsync(appCtx)
     }
     if (primaryCall == call) {
-      val fallback = trackedCalls.lastOrNull()
+      val fallback =
+        trackedCalls.lastOrNull {
+          getCompatCallState(it) !in setOf(Call.STATE_DISCONNECTED, Call.STATE_DISCONNECTING)
+        } ?: trackedCalls.lastOrNull()
       primaryCall = fallback
       if (fallback == null) {
         _callState.value = null
@@ -544,8 +602,13 @@ object CallManager {
     val capabilities = call.details?.callCapabilities ?: 0
     val canHold = (capabilities and Call.Details.CAPABILITY_HOLD) != 0
 
+    val identity = callIdentities[token]
     _callState.value =
       current.copy(
+        callerName = identity?.displayName ?: current.callerName,
+        callerNumber = identity?.number ?: current.callerNumber,
+        callerPhotoUri = if (identity != null) identity.photoUri else current.callerPhotoUri,
+        isPrivateCaller = identity?.isPrivate ?: current.isPrivateCaller,
         state = mapped,
         connectedAtElapsedRealtime = connectedAt,
         canHold = canHold,

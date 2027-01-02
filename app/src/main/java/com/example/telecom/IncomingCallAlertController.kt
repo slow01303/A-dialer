@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.database.ContentObserver
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioAttributes
@@ -15,6 +16,9 @@ import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
@@ -47,22 +51,32 @@ data class CallerAlertContext(
   val customRingtoneUri: String? = null,
 )
 
-class IncomingCallAlertController(private val appContext: Context) {
+class IncomingCallAlertController(
+  private val appContext: Context,
+  private val onExternalSilenceRequested: (() -> Unit)? = null,
+) {
 
   private var activeCallToken: String? = null
   private val silencedCallTokens = mutableSetOf<String>()
   private var activeRingtone: Ringtone? = null
   private var isCurrentlyRinging: Boolean = false
   private var isCurrentlyVibrating: Boolean = false
+  private var alertStartedElapsedMs: Long = 0L
+  private var lastObservedRingerMode: Int? = null
+  private var initialStreamVolumes: Map<Int, Int> = emptyMap()
   private var lastKnownPrefs: DialerPreferences = DialerPreferences()
   private var lastCallerContext: CallerAlertContext = CallerAlertContext()
   private var ringerModeReceiver: BroadcastReceiver? = null
+  private var volumeChangedReceiver: BroadcastReceiver? = null
+  private var volumeSettingsObserver: ContentObserver? = null
   private val flashScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
   private var flashJob: Job? = null
   private var flashCameraId: String? = null
 
   val isAlerting: Boolean
-    get() = activeCallToken != null && (isCurrentlyRinging || isCurrentlyVibrating)
+    get() =
+      activeCallToken != null &&
+        (isCurrentlyRinging || isCurrentlyVibrating || flashJob?.isActive == true)
 
   val isVibratingNow: Boolean
     get() = isCurrentlyVibrating
@@ -101,6 +115,10 @@ class IncomingCallAlertController(private val appContext: Context) {
     }
 
     activeCallToken = callToken
+    alertStartedElapsedMs = SystemClock.elapsedRealtime()
+    val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    lastObservedRingerMode = audioManager?.ringerMode
+    initialStreamVolumes = captureStreamVolumes(audioManager)
     lastKnownPrefs = prefs
     lastCallerContext = callerContext
 
@@ -149,6 +167,8 @@ class IncomingCallAlertController(private val appContext: Context) {
       silencedCallTokens.clear()
     }
     activeCallToken = null
+    lastObservedRingerMode = null
+    initialStreamVolumes = emptyMap()
     unregisterRingerModeObserver()
     stopRingtone()
     stopVibration()
@@ -316,13 +336,14 @@ class IncomingCallAlertController(private val appContext: Context) {
   }
 
   private fun stopRingtone() {
-    runCatching {
-      if (activeRingtone?.isPlaying == true) {
-        activeRingtone?.stop()
-      }
-    }
+    val ringtone = activeRingtone
     activeRingtone = null
     isCurrentlyRinging = false
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+      runCatching { ringtone?.volume = 0f }
+    }
+    // Always invoke stop() unconditionally: Ringtone.isPlaying can report false during IPC startup.
+    runCatching { ringtone?.stop() }
   }
 
   private fun startVibratorEffect(
@@ -408,38 +429,150 @@ class IncomingCallAlertController(private val appContext: Context) {
     }
   }
 
+  private fun captureStreamVolumes(audioManager: AudioManager?): Map<Int, Int> {
+    if (audioManager == null) return emptyMap()
+    val snapshot = mutableMapOf<Int, Int>()
+    for (stream in WATCHED_VOLUME_STREAMS) {
+      runCatching { snapshot[stream] = audioManager.getStreamVolume(stream) }
+    }
+    return snapshot
+  }
+
+  private fun hasAnyWatchedVolumeChanged(): Boolean {
+    if (initialStreamVolumes.isEmpty()) return false
+    val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return false
+    return initialStreamVolumes.any { (stream, initialVol) ->
+      runCatching { audioManager.getStreamVolume(stream) != initialVol }.getOrDefault(false)
+    }
+  }
+
+  private fun silenceForHardwareEvent(currentToken: String) {
+    silenceCall(currentToken)
+    onExternalSilenceRequested?.invoke()
+  }
+
   private fun registerRingerModeObserver() {
-    if (ringerModeReceiver != null) return
-    val receiver =
-      object : BroadcastReceiver() {
-        override fun onReceive(context: Context?, intent: Intent?) {
-          if (intent?.action != AudioManager.RINGER_MODE_CHANGED_ACTION) return
-          val currentToken = activeCallToken ?: return
-          if (currentToken in silencedCallTokens) return
-          val updatedPolicy =
-            evaluatePolicyForCurrentEnvironment(
-              prefs = lastKnownPrefs,
-              callerContext = lastCallerContext,
-              hasOngoingNonRingingCall = false,
-            )
-          applyPolicy(updatedPolicy, lastKnownPrefs, lastCallerContext)
+    if (ringerModeReceiver == null) {
+      val systemReceiver =
+        object : BroadcastReceiver() {
+          override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            val currentToken = activeCallToken ?: return
+            if (currentToken in silencedCallTokens) return
+
+            when (action) {
+              Intent.ACTION_SCREEN_OFF -> {
+                // Power / side hardware button pressed while ringing (even if InCallActivity isn't focused).
+                silenceForHardwareEvent(currentToken)
+              }
+
+              AudioManager.RINGER_MODE_CHANGED_ACTION -> {
+                val currentMode =
+                  (appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager)?.ringerMode
+                val previousMode = lastObservedRingerMode
+                lastObservedRingerMode = currentMode
+                // If the user toggled the hardware silent/vibrate switch or pressed volume down to
+                // vibrate/silent during ringing, silence only this incoming call immediately.
+                if (previousMode != null && currentMode != null && currentMode != previousMode) {
+                  silenceForHardwareEvent(currentToken)
+                  return
+                }
+                val updatedPolicy =
+                  evaluatePolicyForCurrentEnvironment(
+                    prefs = lastKnownPrefs,
+                    callerContext = lastCallerContext,
+                    hasOngoingNonRingingCall = false,
+                  )
+                applyPolicy(updatedPolicy, lastKnownPrefs, lastCallerContext)
+              }
+            }
+          }
         }
+      runCatching {
+        val systemFilter =
+          IntentFilter().apply {
+            addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+            addAction(Intent.ACTION_SCREEN_OFF)
+          }
+        ContextCompat.registerReceiver(
+          appContext,
+          systemReceiver,
+          systemFilter,
+          ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        ringerModeReceiver = systemReceiver
       }
-    runCatching {
-      ContextCompat.registerReceiver(
-        appContext,
-        receiver,
-        IntentFilter(AudioManager.RINGER_MODE_CHANGED_ACTION),
-        ContextCompat.RECEIVER_NOT_EXPORTED,
-      )
-      ringerModeReceiver = receiver
+    }
+
+    if (volumeChangedReceiver == null) {
+      val volReceiver =
+        object : BroadcastReceiver() {
+          override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != ACTION_VOLUME_CHANGED) return
+            val currentToken = activeCallToken ?: return
+            if (currentToken in silencedCallTokens) return
+
+            val streamType = intent.getIntExtra(EXTRA_VOLUME_STREAM_TYPE, -1)
+            val isRelevantStream = streamType == -1 || streamType in WATCHED_VOLUME_STREAMS
+            if (!isRelevantStream) return
+
+            val newVol = intent.getIntExtra(EXTRA_VOLUME_STREAM_VALUE, -1)
+            val prevVol = intent.getIntExtra(EXTRA_PREV_VOLUME_STREAM_VALUE, -1)
+            val volumeActuallyChanged = newVol != -1 && prevVol != -1 && newVol != prevVol
+            val elapsedSinceStart = SystemClock.elapsedRealtime() - alertStartedElapsedMs
+            if (volumeActuallyChanged || elapsedSinceStart >= VOLUME_BROADCAST_GUARD_MS) {
+              silenceForHardwareEvent(currentToken)
+            }
+          }
+        }
+      runCatching {
+        // ACTION_VOLUME_CHANGED is an unprotected AudioService broadcast and MUST be registered
+        // with RECEIVER_EXPORTED on Android 13+ (API 33-36) or the OS silently drops it.
+        ContextCompat.registerReceiver(
+          appContext,
+          volReceiver,
+          IntentFilter(ACTION_VOLUME_CHANGED),
+          ContextCompat.RECEIVER_EXPORTED,
+        )
+        volumeChangedReceiver = volReceiver
+      }
+    }
+
+    if (volumeSettingsObserver == null) {
+      val observer =
+        object : ContentObserver(Handler(Looper.getMainLooper())) {
+          override fun onChange(selfChange: Boolean) {
+            val currentToken = activeCallToken ?: return
+            if (currentToken in silencedCallTokens) return
+            if (hasAnyWatchedVolumeChanged()) {
+              silenceForHardwareEvent(currentToken)
+            }
+          }
+        }
+      runCatching {
+        appContext.contentResolver.registerContentObserver(
+          Settings.System.CONTENT_URI,
+          true,
+          observer,
+        )
+        volumeSettingsObserver = observer
+      }
     }
   }
 
   private fun unregisterRingerModeObserver() {
-    val receiver = ringerModeReceiver ?: return
-    ringerModeReceiver = null
-    runCatching { appContext.unregisterReceiver(receiver) }
+    ringerModeReceiver?.let { receiver ->
+      ringerModeReceiver = null
+      runCatching { appContext.unregisterReceiver(receiver) }
+    }
+    volumeChangedReceiver?.let { receiver ->
+      volumeChangedReceiver = null
+      runCatching { appContext.unregisterReceiver(receiver) }
+    }
+    volumeSettingsObserver?.let { observer ->
+      volumeSettingsObserver = null
+      runCatching { appContext.contentResolver.unregisterContentObserver(observer) }
+    }
   }
 
   suspend fun lookupCallerAlertContext(rawNumber: String): CallerAlertContext {
@@ -494,6 +627,20 @@ class IncomingCallAlertController(private val appContext: Context) {
   }
 
   companion object {
+    const val ACTION_VOLUME_CHANGED = "android.media.VOLUME_CHANGED_ACTION"
+    const val EXTRA_VOLUME_STREAM_TYPE = "android.media.EXTRA_VOLUME_STREAM_TYPE"
+    const val EXTRA_VOLUME_STREAM_VALUE = "android.media.EXTRA_VOLUME_STREAM_VALUE"
+    const val EXTRA_PREV_VOLUME_STREAM_VALUE = "android.media.EXTRA_PREV_VOLUME_STREAM_VALUE"
+    private const val VOLUME_BROADCAST_GUARD_MS = 50L
+    private val WATCHED_VOLUME_STREAMS =
+      intArrayOf(
+        AudioManager.STREAM_RING,
+        AudioManager.STREAM_NOTIFICATION,
+        AudioManager.STREAM_MUSIC,
+        AudioManager.STREAM_VOICE_CALL,
+        AudioManager.STREAM_SYSTEM,
+      )
+
     fun evaluateIncomingAlertPolicy(
       ringerMode: Int,
       interruptionFilter: Int,

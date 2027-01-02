@@ -38,6 +38,7 @@ class ADailerInCallService : InCallService() {
 
   override fun onCallAdded(call: Call) {
     super.onCallAdded(call)
+    CallManager.registerPendingIncomingCall(call)
     val rawNumber = call.details?.handle?.schemeSpecificPart.orEmpty()
     val normalized = PhoneNumberUtilsEx.normalize(rawNumber)
 
@@ -66,12 +67,14 @@ class ADailerInCallService : InCallService() {
                 false
               })
         if (isBlocked) {
+          CallManager.clearPendingIncomingCall(call)
           runCatching { call.reject(false, null) }
           return@launch
         }
       }
 
       if (getCompatCallState(call) == Call.STATE_DISCONNECTED) {
+        CallManager.clearPendingIncomingCall(call)
         return@launch
       }
 
@@ -113,19 +116,30 @@ class ADailerInCallService : InCallService() {
   override fun onCallRemoved(call: Call) {
     super.onCallRemoved(call)
     CallManager.onCallRemoved(call)
-    if (CallManager.callState.value == null) {
+    val remainingState = CallManager.callState.value
+    if (remainingState == null || remainingState.state == CallLifecycleState.DISCONNECTED) {
       CallNotificationManager.cancelCallNotification(applicationContext)
+    } else {
+      CallNotificationManager.showOrUpdateCallNotification(applicationContext, remainingState)
     }
   }
 
   fun onCallStateUpdated(call: Call, state: Int) {
-    CallManager.callState.value?.let { uiState ->
-      if (state == Call.STATE_DISCONNECTED) {
+    val uiState = CallManager.callState.value ?: return
+    if (state == Call.STATE_DISCONNECTED) {
+      if (!CallManager.hasOtherLiveCall(excluding = call)) {
         CallNotificationManager.cancelCallNotification(applicationContext)
-      } else {
-        CallNotificationManager.showOrUpdateCallNotification(applicationContext, uiState)
       }
+    } else {
+      CallNotificationManager.showOrUpdateCallNotification(applicationContext, uiState)
     }
+  }
+
+  override fun onSilenceRinger() {
+    super.onSilenceRinger()
+    // Android Telecom invokes onSilenceRinger() when the user presses Volume/Power while ringing,
+    // even when InCallActivity is not in the foreground or the OS intercepts the key event.
+    CallManager.silenceIncomingCall(notifyTelecom = false)
   }
 
   @Deprecated("Deprecated in API 34")
